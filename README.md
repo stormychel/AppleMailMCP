@@ -172,4 +172,4 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ## Status
 
-Stage 0 (research) complete — findings above are verified on this machine. Stage 1 not started.
+Stage 0 (research) complete. Stage 1 CLI is in `src/cli.ts` (`node src/cli.ts search --from apple.com --subject entitlement`). The live envelope index is never opened by SQLite — it is cloned to a temp snapshot first. Tests use a synthetic fixture and do not touch `~/Library/Mail`.

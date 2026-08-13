@@ -1,0 +1,59 @@
+//
+//  format.ts
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 13/08/2026.
+//
+
+export function epochToIso(epoch: number | null | undefined): string | null {
+  if (epoch === null || epoch === undefined || !Number.isFinite(epoch)) {
+    return null;
+  }
+  return new Date(epoch * 1000).toISOString();
+}
+
+export function parseDateInput(value: string): number {
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const asNumber = Number(trimmed);
+    return asNumber > 1e12 ? Math.floor(asNumber / 1000) : asNumber;
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`Invalid date: ${value} (use ISO-8601, e.g. 2024-01-01)`);
+  }
+  return Math.floor(parsed / 1000);
+}
+
+export function formatFrom(address: string | null | undefined, comment: string | null | undefined): string | null {
+  const addr = address?.trim() || "";
+  const name = comment?.trim() || "";
+  if (!addr && !name) {
+    return null;
+  }
+  if (name && addr) {
+    return `${name} <${addr}>`;
+  }
+  return name || addr;
+}
+
+export function likeContains(value: string): string {
+  return `%${escapeLike(value)}%`;
+}
+
+export function escapeLike(value: string): string {
+  return value.replace(/[#%_]/g, "#$&");
+}
+
+export function clampLimit(limit: number | undefined, fallback: number, max: number): number {
+  const n = limit === undefined ? fallback : Math.floor(limit);
+  if (!Number.isFinite(n) || n < 1) {
+    return fallback;
+  }
+  return Math.min(n, max);
+}
+
+export const LOCAL_ONLY_NOTE =
+  "Results are from the local Mail store on this Mac only. A zero-result search means not found locally.";
+
+export const NOT_FOUND_LOCALLY = "not found locally";
