@@ -1,0 +1,106 @@
+//
+//  emlx.ts
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 13/08/2026.
+//
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import type { BodyAvailability, MailStore } from "./types.ts";
+import { parseMailboxUrl } from "./store.ts";
+
+export type ResolvedBody = {
+  status: BodyAvailability;
+  path: string | null;
+};
+
+export function rowIdDataSubpath(rowId: number): string {
+  const stem = String(Math.trunc(rowId)).slice(0, -3);
+  const dirs = [...stem].reverse();
+  return join("Data", ...dirs, "Messages");
+}
+
+export function peekBodyFile(store: MailStore, rowId: number, mailboxUrl: string): ResolvedBody {
+  return resolveBodyFile(store, rowId, mailboxUrl);
+}
+
+export function resolveBodyFile(store: MailStore, rowId: number, mailboxUrl: string): ResolvedBody {
+  for (const messagesDir of messageDirs(store, mailboxUrl, rowId)) {
+    const full = join(messagesDir, `${rowId}.emlx`);
+    if (existsSync(full)) {
+      return { status: "full", path: full };
+    }
+    const partial = join(messagesDir, `${rowId}.partial.emlx`);
+    if (existsSync(partial)) {
+      return { status: "partial", path: partial };
+    }
+  }
+  return { status: "unavailable", path: null };
+}
+
+export function readEmlxRfc822(filePath: string): Buffer {
+  const buf = readFileSync(filePath);
+  const nl = buf.indexOf(0x0a);
+  if (nl <= 0) {
+    throw new Error(`invalid .emlx (no length line): ${filePath}`);
+  }
+  const declared = Number.parseInt(buf.subarray(0, nl).toString("ascii").trim(), 10);
+  if (!Number.isFinite(declared) || declared < 0) {
+    throw new Error(`invalid .emlx length prefix: ${filePath}`);
+  }
+  const start = nl + 1;
+  const end = Math.min(start + declared, buf.length);
+  return buf.subarray(start, end);
+}
+
+export function buildEmlx(rfc822: Buffer | string, trailer = ""): Buffer {
+  const body = typeof rfc822 === "string" ? Buffer.from(rfc822, "utf8") : rfc822;
+  const prefix = Buffer.from(`${String(body.length).padEnd(10)}\n`, "ascii");
+  return Buffer.concat([prefix, body, Buffer.from(trailer, "utf8")]);
+}
+
+function messageDirs(store: MailStore, mailboxUrl: string, rowId: number): string[] {
+  const subpath = rowIdDataSubpath(rowId);
+  return mailboxRoots(store, mailboxUrl).map((root) => join(root, subpath));
+}
+
+function mailboxRoots(store: MailStore, mailboxUrl: string): string[] {
+  const parsed = parseMailboxUrl(mailboxUrl);
+  const accountDir = join(store.versionDir, parsed.accountId);
+  if (!existsSync(accountDir)) {
+    return [];
+  }
+  const roots: string[] = [];
+  for (const mbox of candidateMboxDirs(accountDir, parsed.path)) {
+    for (const entry of safeReaddir(mbox)) {
+      const data = join(mbox, entry, "Data");
+      if (existsSync(data)) {
+        roots.push(join(mbox, entry));
+      }
+    }
+  }
+  return roots;
+}
+
+function candidateMboxDirs(accountDir: string, mailboxPath: string): string[] {
+  if (!mailboxPath) {
+    return [];
+  }
+  const candidates = [join(accountDir, `${mailboxPath}.mbox`)];
+  const slash = mailboxPath.indexOf("/");
+  if (slash > 0) {
+    const head = mailboxPath.slice(0, slash);
+    const tail = mailboxPath.slice(slash + 1);
+    candidates.push(join(accountDir, `${head}.mbox`, `${tail}.mbox`));
+  }
+  return candidates.filter((dir) => existsSync(dir) && statSync(dir).isDirectory());
+}
+
+function safeReaddir(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}

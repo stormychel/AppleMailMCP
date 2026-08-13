@@ -1,0 +1,141 @@
+//
+//  message.ts
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 13/08/2026.
+//
+
+import { simpleParser } from "mailparser";
+import type { ReadOnlyIndex } from "./db.ts";
+import { readEmlxRfc822, resolveBodyFile } from "./emlx.ts";
+import { htmlToText } from "./html.ts";
+import { NOT_FOUND_LOCALLY } from "./format.ts";
+import { search } from "./search.ts";
+import type { AttachmentInfo, BodyAvailability, MailStore, SearchRow } from "./types.ts";
+
+export const DEFAULT_BODY_CHARS = 8000;
+export const MAX_BODY_CHARS = 20000;
+
+export type MessageDetail = SearchRow & {
+  bodyStatus: BodyAvailability;
+  body: string | null;
+  bodyLength: number;
+  bodyOffset: number;
+  bodyTruncated: boolean;
+  nextOffset: number | null;
+  attachments: AttachmentInfo[];
+  note: string;
+};
+
+export type ThreadResult = {
+  conversationId: number;
+  count: number;
+  limit: number;
+  note: string;
+  messages: SearchRow[];
+};
+
+export async function getMessage(
+  index: ReadOnlyIndex,
+  store: MailStore | null,
+  id: number,
+  options: { offset?: number; maxBodyChars?: number } = {},
+): Promise<MessageDetail> {
+  const found = search(index, { id, includeDeleted: true, limit: 1 }, { store });
+  if (found.count === 0 || !found.messages[0]) {
+    throw new Error(`Message ${id}: ${NOT_FOUND_LOCALLY}`);
+  }
+  const row = found.messages[0];
+  const resolved = store ? resolveBodyFile(store, id, row.mailbox) : { status: "unavailable" as const, path: null };
+  const parsed = resolved.path ? await parseRfc822(resolved.path) : null;
+  const attachments = parsed?.attachments ?? indexAttachments(index, id);
+  const rawBody = parsed?.text ?? null;
+  const sliced = sliceBody(rawBody, options.offset ?? 0, options.maxBodyChars ?? DEFAULT_BODY_CHARS);
+
+  return {
+    ...row,
+    "body-availability": resolved.status,
+    "has-attachments": row["has-attachments"] || attachments.length > 0,
+    bodyStatus: resolved.status,
+    body: sliced.body,
+    bodyLength: sliced.bodyLength,
+    bodyOffset: sliced.bodyOffset,
+    bodyTruncated: sliced.bodyTruncated,
+    nextOffset: sliced.nextOffset,
+    attachments,
+    note: resolved.status === "unavailable" ? NOT_FOUND_LOCALLY : found.note,
+  };
+}
+
+export function getThread(
+  index: ReadOnlyIndex,
+  store: MailStore | null,
+  id: number,
+  options: { limit?: number } = {},
+): ThreadResult {
+  const seed = search(index, { id, includeDeleted: true, limit: 1 }, { store });
+  if (seed.count === 0 || !seed.messages[0]) {
+    throw new Error(`Message ${id}: ${NOT_FOUND_LOCALLY}`);
+  }
+  const conversationId = seed.messages[0].conversationId;
+  if (!conversationId) {
+    return {
+      conversationId: 0,
+      count: 1,
+      limit: 1,
+      note: seed.note,
+      messages: seed.messages,
+    };
+  }
+  const thread = search(index, { conversationId, limit: options.limit }, { store });
+  return {
+    conversationId,
+    count: thread.count,
+    limit: thread.limit,
+    note: thread.note,
+    messages: thread.messages,
+  };
+}
+
+function sliceBody(
+  text: string | null,
+  offset: number,
+  maxChars: number,
+): { body: string | null; bodyLength: number; bodyOffset: number; bodyTruncated: boolean; nextOffset: number | null } {
+  if (text === null) {
+    return { body: null, bodyLength: 0, bodyOffset: 0, bodyTruncated: false, nextOffset: null };
+  }
+  const start = Math.max(0, Math.floor(offset));
+  const cap = Math.min(Math.max(1, Math.floor(maxChars)), MAX_BODY_CHARS);
+  const body = text.slice(start, start + cap);
+  const truncated = start + body.length < text.length;
+  return {
+    body,
+    bodyLength: text.length,
+    bodyOffset: start,
+    bodyTruncated: truncated,
+    nextOffset: truncated ? start + body.length : null,
+  };
+}
+
+async function parseRfc822(path: string): Promise<{ text: string | null; attachments: AttachmentInfo[] }> {
+  const rfc822 = readEmlxRfc822(path);
+  const parsed = await simpleParser(rfc822);
+  const plain = typeof parsed.text === "string" ? parsed.text.trim() : "";
+  const html = typeof parsed.html === "string" ? parsed.html : "";
+  const text = plain || (html ? htmlToText(html) : null);
+  const attachments: AttachmentInfo[] = (parsed.attachments ?? []).map((part) => ({
+    name: part.filename ?? null,
+    size: typeof part.size === "number" ? part.size : part.content ? part.content.length : null,
+    contentType: part.contentType ?? null,
+  }));
+  return { text, attachments };
+}
+
+function indexAttachments(index: ReadOnlyIndex, messageId: number): AttachmentInfo[] {
+  const rows = index.all<{ name: string | null }>(
+    `SELECT name FROM attachments WHERE message = ?`,
+    [messageId],
+  );
+  return rows.map((row) => ({ name: row.name, size: null, contentType: null }));
+}

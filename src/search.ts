@@ -6,8 +6,9 @@
 //
 
 import { DEFAULT_LIMIT, MAX_LIMIT, type ReadOnlyIndex } from "./db.ts";
+import { peekBodyFile } from "./emlx.ts";
 import { clampLimit, epochToIso, escapeLike, formatFrom, likeContains, LOCAL_ONLY_NOTE, NOT_FOUND_LOCALLY } from "./format.ts";
-import type { SearchQuery, SearchRow } from "./types.ts";
+import type { MailStore, SearchQuery, SearchRow } from "./types.ts";
 
 type RawRow = {
   id: number;
@@ -17,6 +18,7 @@ type RawRow = {
   to_addresses: string | null;
   subject: string | null;
   mailbox: string;
+  conversation_id: number;
   has_attachments: number;
 };
 
@@ -29,11 +31,15 @@ export type SearchResult = {
   messages: SearchRow[];
 };
 
-export function search(index: ReadOnlyIndex, query: SearchQuery = {}): SearchResult {
+export function search(
+  index: ReadOnlyIndex,
+  query: SearchQuery = {},
+  options: { store?: MailStore | null } = {},
+): SearchResult {
   const limit = clampLimit(query.limit, DEFAULT_LIMIT, MAX_LIMIT);
   const { sql, params } = buildSearchSql(query, limit);
   const rows = index.all<RawRow>(sql, params);
-  const messages = rows.map(toSearchRow);
+  const messages = rows.map((row) => toSearchRow(row, options.store ?? null));
   return {
     count: messages.length,
     limit,
@@ -48,6 +54,14 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
   const where: string[] = [];
   const params: unknown[] = [];
 
+  if (query.id !== undefined) {
+    where.push("m.ROWID = ?");
+    params.push(query.id);
+  }
+  if (query.conversationId !== undefined) {
+    where.push("m.conversation_id = ?");
+    params.push(query.conversationId);
+  }
   if (!query.includeDeleted) {
     where.push("m.deleted = 0");
   }
@@ -108,6 +122,7 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
       ) AS to_addresses,
       sub.subject AS subject,
       mb.url AS mailbox,
+      m.conversation_id AS conversation_id,
       CASE WHEN EXISTS (
         SELECT 1 FROM attachments a WHERE a.message = m.ROWID
       ) THEN 1 ELSE 0 END AS has_attachments
@@ -123,7 +138,10 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
   return { sql, params };
 }
 
-function toSearchRow(row: RawRow): SearchRow {
+function toSearchRow(row: RawRow, store: MailStore | null): SearchRow {
+  const availability = store
+    ? peekBodyFile(store, row.id, row.mailbox).status
+    : "unknown";
   return {
     id: row.id,
     date: epochToIso(row.date_received),
@@ -131,7 +149,8 @@ function toSearchRow(row: RawRow): SearchRow {
     to: row.to_addresses ? row.to_addresses.split("\u001f").filter(Boolean) : [],
     subject: row.subject,
     mailbox: row.mailbox,
+    conversationId: row.conversation_id,
     "has-attachments": row.has_attachments === 1,
-    "body-availability": "unknown",
+    "body-availability": availability,
   };
 }

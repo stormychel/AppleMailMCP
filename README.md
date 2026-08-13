@@ -97,37 +97,33 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 ## Stages
 
-### Stage 1 — local index search (read-only) ← start here
+### Stage 1 — local index search (read-only)
 
-The MVP. A CLI, not yet an MCP server, so the query layer can be validated standalone.
-
-- [ ] Locate the store; detect the `V*` version directory instead of hard-coding `V10`
-- [ ] Open the index with `immutable=1`
-- [ ] `search` — filter by sender, recipient, subject substring, date range, mailbox, read/flagged, `deleted = 0` by default
-- [ ] `list-mailboxes`, `list-accounts` (parse account UUIDs out of `mailboxes.url`)
-- [ ] Return structured rows: id, date, from, to, subject, mailbox, has-attachments, body-availability
-- [ ] Output JSON; convert epochs to ISO-8601
-- [ ] Bound every query with `LIMIT`, default ~50
-
-**Done when** the "has Apple replied about the Critical Alerts entitlement?" question is answerable in one command.
+- [x] Locate the store; detect the `V*` version directory instead of hard-coding `V10`
+- [x] Open the index with `immutable=1`
+- [x] `search` — filter by sender, recipient, subject substring, date range, mailbox, read/flagged, `deleted = 0` by default
+- [x] `list-mailboxes`, `list-accounts` (parse account UUIDs out of `mailboxes.url`)
+- [x] Return structured rows: id, date, from, to, subject, mailbox, has-attachments, body-availability
+- [x] Output JSON; convert epochs to ISO-8601
+- [x] Bound every query with `LIMIT`, default ~50
 
 ### Stage 2 — body retrieval
 
-- [ ] Implement the ROWID → path derivation above, with the `.partial` fallback
-- [ ] Parse `.emlx`: strip the length prefix, MIME-parse, prefer `text/plain`, fall back to HTML→text
-- [ ] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate
-- [ ] Handle multipart, quoted-printable, base64, non-UTF-8 charsets
-- [ ] List attachment names/sizes without extracting by default
-- [ ] Thread reconstruction via `conversation_id`
+- [x] Implement the ROWID → path derivation above, with the `.partial` fallback
+- [x] Parse `.emlx`: strip the length prefix, MIME-parse, prefer `text/plain`, fall back to HTML→text
+- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate
+- [x] Handle multipart, quoted-printable, base64, non-UTF-8 charsets
+- [x] List attachment names/sizes without extracting by default
+- [x] Thread reconstruction via `conversation_id`
 
 ### Stage 3 — MCP server
 
-- [ ] TypeScript on the official `@modelcontextprotocol/sdk`, stdio transport (Node 26 is present; Python is the fallback if the SQLite/MIME story gets easier there)
-- [ ] Tools: `search_mail`, `get_message`, `get_thread`, `list_mailboxes`, `list_accounts`
-- [ ] Every tool read-only; no write verbs exist in this stage
-- [ ] Token discipline — cap result counts, truncate bodies with an explicit continuation, never return a whole mailbox
-- [ ] Register in `~/.claude/settings.json`; document the Full Disk Access requirement
-- [ ] Graceful failure when the index is missing, locked, or a schema version we don't know
+- [x] TypeScript on the official `@modelcontextprotocol/sdk`, stdio transport (Node 26 is present; Python is the fallback if the SQLite/MIME story gets easier there)
+- [x] Tools: `search_mail`, `get_message`, `get_thread`, `list_mailboxes`, `list_accounts`
+- [x] Every tool read-only; no write verbs exist in this stage
+- [x] Token discipline — cap result counts, truncate bodies with an explicit continuation, never return a whole mailbox
+- [x] Register in `~/.claude/settings.json`; document the Full Disk Access requirement
+- [x] Graceful failure when the index is missing, locked, or a schema version we don't know
 
 ### Stage 4 — write operations (gated)
 
@@ -170,6 +166,33 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ---
 
+## CLI
+
+```
+node src/cli.ts search --from apple.com --subject entitlement
+node src/cli.ts get --id 118989
+node src/cli.ts thread --id 118989
+node src/cli.ts list-accounts
+node src/cli.ts mcp
+```
+
+`--index` points at a fixture. Without it the live store is APFS-cloned first; SQLite never opens `~/Library/Mail`.
+
+## Claude Code / MCP
+
+Project registration lives in `.mcp.json`. Claude Code also reads `mcpServers` from `~/.claude.json`. Add:
+
+```json
+"applemail": {
+  "command": "node",
+  "args": ["/Users/michelstorms/Source/AppleMailMCP/src/server.ts"]
+}
+```
+
+**Full Disk Access is required.** The envelope index and `.emlx` files live under `~/Library/Mail`. Grant FDA to the terminal, Node, or the Claude/Grok host process (System Settings → Privacy & Security → Full Disk Access). Without it, open fails with a permission error rather than an empty mailbox.
+
+Tools are read-only. There are no send/reply/flag/move verbs in this stage.
+
 ## Status
 
-Stage 0 (research) complete. Stage 1 CLI is in `src/cli.ts` (`node src/cli.ts search --from apple.com --subject entitlement`). The live envelope index is never opened by SQLite — it is cloned to a temp snapshot first. Tests use a synthetic fixture and do not touch `~/Library/Mail`.
+Stages 0–3 implemented. Live envelope index is never opened by SQLite — it is cloned to a temp snapshot first. Tests use a synthetic fixture + `.emlx` tree and do not touch `~/Library/Mail`.

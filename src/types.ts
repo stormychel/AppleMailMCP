@@ -14,11 +14,14 @@ export type SearchRow = {
   to: string[];
   subject: string | null;
   mailbox: string;
+  conversationId: number;
   "has-attachments": boolean;
   "body-availability": BodyAvailability;
 };
 
 export type SearchQuery = {
+  id?: number;
+  conversationId?: number;
   sender?: string;
   recipient?: string;
   subject?: string;
@@ -29,6 +32,12 @@ export type SearchQuery = {
   flagged?: boolean;
   includeDeleted?: boolean;
   limit?: number;
+};
+
+export type AttachmentInfo = {
+  name: string | null;
+  size: number | null;
+  contentType: string | null;
 };
 
 export type MailStore = {
