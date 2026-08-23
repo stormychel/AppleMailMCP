@@ -101,9 +101,19 @@ export function getThread(
   // returns limit + 1 rows. Ask specifically whether the seed is deleted.
   const present = thread.messages.some((message) => message.id === id);
   const seedIsDeleted = !present && search(index, { id, limit: 1 }, { store }).count === 0;
-  const messages = present || !seedIsDeleted
-    ? thread.messages
-    : [...thread.messages, ...seed.messages].sort(byNewestFirst);
+
+  let messages = thread.messages;
+  if (!present && seedIsDeleted) {
+    // Re-adding the seed must not silently exceed the caller's limit, so drop
+    // the oldest sibling to make room rather than returning limit + 1 rows.
+    messages = [...thread.messages, ...seed.messages].sort(byNewestFirst);
+    while (messages.length > thread.limit) {
+      const lastOther = messages.map((message) => message.id).lastIndexOf(id) === messages.length - 1
+        ? messages.length - 2
+        : messages.length - 1;
+      messages = messages.filter((_, index) => index !== lastOther);
+    }
+  }
 
   return {
     conversationId,
@@ -122,12 +132,17 @@ export function getThread(
  * reverse the SQL ordering.
  */
 function byNewestFirst(a: SearchRow, b: SearchRow): number {
-  const left = a.date === null ? Number.NEGATIVE_INFINITY : Date.parse(a.date);
-  const right = b.date === null ? Number.NEGATIVE_INFINITY : Date.parse(b.date);
-  if (Number.isNaN(left) || Number.isNaN(right)) {
-    return 0;
+  // An unparseable date is treated exactly like a missing one and sorts last;
+  // returning 0 for NaN left those rows interleaved among valid ones.
+  return instantOf(b) - instantOf(a);
+}
+
+function instantOf(row: SearchRow): number {
+  if (row.date === null) {
+    return Number.NEGATIVE_INFINITY;
   }
-  return right - left;
+  const parsed = Date.parse(row.date);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 }
 
 function sliceBody(

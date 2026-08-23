@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { openIndex, snapshotLiveIndex } from "../src/db.ts";
+import { openIndex, readOnlyUri, snapshotLiveIndex } from "../src/db.ts";
 import { parseDateInput } from "../src/format.ts";
 import { htmlToText } from "../src/html.ts";
 import { buildEmlx, peekBodyFile, rowIdDataSubpath } from "../src/emlx.ts";
@@ -274,14 +274,18 @@ test("a source that keeps changing is never returned as a torn snapshot", async 
       // still a file on disk. Open it and read through it, which is what a
       // torn pair actually fails at.
       assert.ok(existsSync(snapshot.file));
-      const opened = openIndex(snapshot.file);
+      // openIndex would treat a path outside the live store as immutable, which
+      // makes SQLite ignore the copied -wal — exactly the half of the pair a
+      // torn snapshot lives in. Open it the way the real snapshot path does.
+      const db = new DatabaseSync(readOnlyUri(snapshot.file, { immutable: false }), {
+        readOnly: true,
+      });
       try {
-        const rows = (opened as unknown as { all: (sql: string) => unknown[] }).all(
-          "SELECT COUNT(*) AS n FROM messages",
-        ) as Array<{ n: number }>;
+        const rows = db.prepare("SELECT COUNT(*) AS n FROM messages").all() as Array<{ n: number }>;
         assert.ok(typeof rows[0]?.n === "number", "returned snapshot was not readable");
+        assert.equal(String(db.prepare("PRAGMA quick_check(1)").all()[0]?.quick_check), "ok");
       } finally {
-        opened.close();
+        db.close();
       }
       rmSync(snapshot.dir, { recursive: true, force: true });
     }
@@ -458,6 +462,94 @@ test("a live message outside the limit is not re-added to its thread", () => {
     // not filtered, so re-adding it would return three rows for a limit of two.
     assert.equal(thread.messages.length, 2, "a live message outside the limit was re-added");
     assert.equal(thread.count, 2);
+  } finally {
+    index.close();
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
+});
+
+test("a symlinked account directory cannot become the containment root", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-acctlink-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  mkdirSync(versionDir, { recursive: true });
+
+  // The whole account directory is a symlink out of the store. Anchoring
+  // containment to the account dir alone would make everything under the
+  // target "contained".
+  const outside = mkdtempSync(join(tmpdir(), "applemailmcp-acctout-"));
+  const messages = join(outside, "Inbox.mbox", "UUID-1", ...rowIdDataSubpath(121906).split("/"));
+  mkdirSync(messages, { recursive: true });
+  writeFileSync(join(messages, "121906.emlx"), buildEmlx("Subject: stolen\r\n\r\nbody\r\n"));
+  symlinkSync(outside, join(versionDir, "AAA-111"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  assert.equal(
+    peekBodyFile(store, 121906, "imap://AAA-111/Inbox").status,
+    "unavailable",
+    "a symlinked account directory escaped the version directory",
+  );
+});
+
+test("an .emlx symlinked outside its mailbox is refused", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-filelink-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const messages = join(
+    versionDir, "AAA-111", "Inbox.mbox", "UUID-1",
+    ...rowIdDataSubpath(121906).split("/"),
+  );
+  mkdirSync(messages, { recursive: true });
+
+  // The directory is legitimate; only the message file points elsewhere.
+  const outside = mkdtempSync(join(tmpdir(), "applemailmcp-fileout-"));
+  const secret = join(outside, "secret.emlx");
+  writeFileSync(secret, buildEmlx("Subject: secret\r\n\r\nbody\r\n"));
+  symlinkSync(secret, join(messages, "121906.emlx"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  assert.equal(
+    peekBodyFile(store, 121906, "imap://AAA-111/Inbox").status,
+    "unavailable",
+    "a symlinked .emlx was read from outside the mailbox",
+  );
+});
+
+test("a legitimate body still resolves through the containment checks", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-ok-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const messages = join(
+    versionDir, "AAA-111", "Inbox.mbox", "UUID-1",
+    ...rowIdDataSubpath(121906).split("/"),
+  );
+  mkdirSync(messages, { recursive: true });
+  writeFileSync(join(messages, "121906.emlx"), buildEmlx("Subject: fine\r\n\r\nbody\r\n"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  // Guards that reject everything would make every test above pass for the
+  // wrong reason.
+  assert.equal(peekBodyFile(store, 121906, "imap://AAA-111/Inbox").status, "full");
+});
+
+test("re-adding a deleted seed does not exceed the requested limit", () => {
+  const fixture = createFixtureIndex();
+  const db = new DatabaseSync(fixture.indexPath);
+  // Two live siblings plus a deleted seed, all in one conversation.
+  db.exec(`
+    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size) VALUES
+      (70, 1, 1, 1700000001, 1700000001, 1, 1, 0, 0, 910, 10),
+      (71, 1, 1, 1700000002, 1700000002, 1, 1, 0, 0, 910, 10),
+      (72, 1, 1, 1700000000, 1700000000, 1, 1, 0, 1, 910, 10);
+  `);
+  db.close();
+
+  const index = openIndex(fixture.indexPath);
+  try {
+    const thread = getThread(index, null, 72, { limit: 2 });
+    assert.equal(thread.messages.length, 2, "returned more rows than the limit allowed");
+    assert.equal(thread.count, 2);
+    assert.ok(
+      thread.messages.some((message) => message.id === 72),
+      "the deleted message that was asked about got trimmed away",
+    );
   } finally {
     index.close();
     rmSync(fixture.dir, { recursive: true, force: true });

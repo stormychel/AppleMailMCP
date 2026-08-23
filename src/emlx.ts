@@ -27,16 +27,40 @@ export function peekBodyFile(store: MailStore, rowId: number, mailboxUrl: string
 
 export function resolveBodyFile(store: MailStore, rowId: number, mailboxUrl: string): ResolvedBody {
   for (const messagesDir of messageDirs(store, mailboxUrl, rowId)) {
+    // The directory was already confined, but the .emlx inside it can itself be
+    // a symlink pointing anywhere, so the file has to be checked as well.
     const full = join(messagesDir, `${rowId}.emlx`);
-    if (existsSync(full)) {
+    if (existsSync(full) && isContained(full, messagesDir)) {
       return { status: "full", path: full };
     }
     const partial = join(messagesDir, `${rowId}.partial.emlx`);
-    if (existsSync(partial)) {
+    if (existsSync(partial) && isContained(partial, messagesDir)) {
       return { status: "partial", path: partial };
     }
   }
   return { status: "unavailable", path: null };
+}
+
+/**
+ * True when `candidate` really lives under `parent` once symlinks are resolved.
+ *
+ * Compared case-folded: APFS is case-insensitive by default, and a strict
+ * comparison rejected legitimate paths whose casing differed from the parent's,
+ * silently reporting their bodies as unavailable.
+ *
+ * This is containment, not a defence against a determined local attacker: the
+ * path could still be swapped between this check and the read. Anyone able to
+ * plant symlinks inside ~/Library/Mail already has write access to the home
+ * directory.
+ */
+function isContained(candidate: string, parent: string): boolean {
+  try {
+    const child = realpathSync(candidate).toLowerCase();
+    const root = realpathSync(parent).toLowerCase();
+    return child === root || child.startsWith(root + sep);
+  } catch {
+    return false;
+  }
 }
 
 export function readEmlxRfc822(filePath: string): Buffer {
@@ -73,7 +97,9 @@ function mailboxRoots(store: MailStore, mailboxUrl: string): string[] {
     return [];
   }
   const accountDir = join(store.versionDir, parsed.accountId);
-  if (!existsSync(accountDir)) {
+  // The account directory itself can be a symlink out of the store, which would
+  // otherwise become the containment root and legitimise everything under it.
+  if (!existsSync(accountDir) || !isContained(accountDir, store.versionDir)) {
     return [];
   }
   const roots: string[] = [];
@@ -128,13 +154,6 @@ function candidateMboxDirs(accountDir: string, mailboxPath: string): string[] {
   // purely lexical, and statSync follows links, so a mailbox directory
   // symlinked outside the account passes a string comparison while the reads
   // land somewhere else entirely.
-  let root: string;
-  try {
-    root = realpathSync(accountDir);
-  } catch {
-    return [];
-  }
-
   const seen = new Set<string>();
   return candidates.filter((dir) => {
     if (seen.has(dir) || !existsSync(dir)) {
@@ -142,14 +161,13 @@ function candidateMboxDirs(accountDir: string, mailboxPath: string): string[] {
     }
     seen.add(dir);
     try {
-      const real = realpathSync(dir);
-      if (!statSync(real).isDirectory()) {
+      if (!statSync(realpathSync(dir)).isDirectory()) {
         return false;
       }
-      return real === root || real.startsWith(root + sep);
     } catch {
       return false;
     }
+    return isContained(dir, accountDir);
   });
 }
 
