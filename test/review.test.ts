@@ -270,9 +270,19 @@ test("a source that keeps changing is never returned as a torn snapshot", async 
     }
 
     if (snapshot) {
-      // A returned snapshot must at least be self-consistent — never a main
-      // image and a -wal from two different instants.
+      // Existence proves nothing: a torn main image plus a mismatched -wal is
+      // still a file on disk. Open it and read through it, which is what a
+      // torn pair actually fails at.
       assert.ok(existsSync(snapshot.file));
+      const opened = openIndex(snapshot.file);
+      try {
+        const rows = (opened as unknown as { all: (sql: string) => unknown[] }).all(
+          "SELECT COUNT(*) AS n FROM messages",
+        ) as Array<{ n: number }>;
+        assert.ok(typeof rows[0]?.n === "number", "returned snapshot was not readable");
+      } finally {
+        opened.close();
+      }
       rmSync(snapshot.dir, { recursive: true, force: true });
     }
     assert.ok(threw || snapshot, "snapshotLiveIndex neither threw nor returned");
@@ -386,4 +396,70 @@ test("a mailbox three segments deep resolves its body file", () => {
   mkdirSync(shallow, { recursive: true });
   writeFileSync(join(shallow, "121907.emlx"), buildEmlx("Subject: shallow\r\n\r\nbody\r\n"));
   assert.equal(peekBodyFile(store, 121907, `imap://${account}/A/B`).status, "full");
+});
+
+test("a mailbox directory symlinked outside the account is refused", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-escape-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const account = "AAA-111";
+  const accountDir = join(versionDir, account);
+  mkdirSync(accountDir, { recursive: true });
+
+  // A real mailbox directory living outside the account, reachable only through
+  // a symlink inside it. Lexical containment says "inside"; statSync follows
+  // the link, so the reads would land outside.
+  const outside = mkdtempSync(join(tmpdir(), "applemailmcp-outside-"));
+  const outsideMessages = join(outside, "UUID-1", ...rowIdDataSubpath(121906).split("/"));
+  mkdirSync(outsideMessages, { recursive: true });
+  writeFileSync(join(outsideMessages, "121906.emlx"), buildEmlx("Subject: stolen\r\n\r\nbody\r\n"));
+  symlinkSync(outside, join(accountDir, "Inbox.mbox"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  assert.equal(
+    peekBodyFile(store, 121906, `imap://${account}/Inbox`).status,
+    "unavailable",
+    "a symlinked mailbox let body lookup read outside the account directory",
+  );
+});
+
+test("a traversing mailbox path or account id resolves nothing", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-traverse-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const account = "AAA-111";
+  mkdirSync(join(versionDir, account), { recursive: true });
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+
+  // mailboxes.url is decoded before it reaches the resolver, so '%2e%2e'
+  // arrives as '..' in both the path and the account id.
+  for (const url of [
+    `imap://${account}/../../../../tmp/evil`,
+    `imap://${account}/..`,
+    "imap://../Inbox",
+    "imap://./Inbox",
+  ]) {
+    assert.equal(peekBodyFile(store, 121906, url).status, "unavailable", `escaped via ${url}`);
+  }
+});
+
+test("a live message outside the limit is not re-added to its thread", () => {
+  const fixture = createFixtureIndex();
+  const db = new DatabaseSync(fixture.indexPath);
+  // Six live messages in one conversation; ask about the oldest with limit 2.
+  const rows = [60, 61, 62, 63, 64, 65]
+    .map((id, i) => `(${id}, 1, 1, ${1700000000 + i}, ${1700000000 + i}, 1, 1, 0, 0, 900, 10)`)
+    .join(",\n");
+  db.exec(`INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size) VALUES\n${rows};`);
+  db.close();
+
+  const index = openIndex(fixture.indexPath);
+  try {
+    const thread = getThread(index, null, 60, { limit: 2 });
+    // Message 60 is the oldest, so it falls outside a limit of 2. It is live,
+    // not filtered, so re-adding it would return three rows for a limit of two.
+    assert.equal(thread.messages.length, 2, "a live message outside the limit was re-added");
+    assert.equal(thread.count, 2);
+  } finally {
+    index.close();
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
 });

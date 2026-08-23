@@ -94,9 +94,14 @@ export function getThread(
   // The seed is looked up with includeDeleted, so a deleted message can be
   // asked about by id and then be missing from its own thread. Passing
   // includeDeleted to the thread query as well would fix that but expose
-  // deleted siblings on every ordinary thread, so re-add only the seed, and
-  // only when the normal query filtered it out.
-  const messages = thread.messages.some((message) => message.id === id)
+  // deleted siblings on every ordinary thread.
+  //
+  // Absence from the thread is not enough to justify re-adding it either: a
+  // live message can simply have fallen outside `limit`, and re-adding it there
+  // returns limit + 1 rows. Ask specifically whether the seed is deleted.
+  const present = thread.messages.some((message) => message.id === id);
+  const seedIsDeleted = !present && search(index, { id, limit: 1 }, { store }).count === 0;
+  const messages = present || !seedIsDeleted
     ? thread.messages
     : [...thread.messages, ...seed.messages].sort(byNewestFirst);
 
@@ -109,12 +114,20 @@ export function getThread(
   };
 }
 
-/** Matches the SQL ORDER BY date_received DESC; undated rows sort last. */
+/**
+ * Matches the SQL ORDER BY date_received DESC; undated rows sort last.
+ *
+ * Compared as instants rather than as strings: an ISO year past 9999 is
+ * formatted "+010000-…", which sorts before "9999-…" lexically and would
+ * reverse the SQL ordering.
+ */
 function byNewestFirst(a: SearchRow, b: SearchRow): number {
-  if (a.date === b.date) return 0;
-  if (a.date === null) return 1;
-  if (b.date === null) return -1;
-  return a.date < b.date ? 1 : -1;
+  const left = a.date === null ? Number.NEGATIVE_INFINITY : Date.parse(a.date);
+  const right = b.date === null ? Number.NEGATIVE_INFINITY : Date.parse(b.date);
+  if (Number.isNaN(left) || Number.isNaN(right)) {
+    return 0;
+  }
+  return right - left;
 }
 
 function sliceBody(
