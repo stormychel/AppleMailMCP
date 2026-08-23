@@ -210,25 +210,26 @@ function startExternalWriter(target: string) {
     env: { ...process.env, TARGET: target },
   });
 
-  // spawn returns before the writer has done anything. Wait for a -wal to
-  // appear and the database to actually move, or the snapshot could finish
-  // first and legitimately succeed, making the test racy rather than wrong.
+  // spawn returns before the writer has done anything, and simply seeing a
+  // -wal appear is not enough: `PRAGMA journal_mode=WAL` creates one and
+  // touches the database before the INSERT loop has run even once, so the
+  // snapshot could be taken before any real churn. Wait for the -wal to be
+  // written at least twice, which only the loop can do.
   const wal = `${target}-wal`;
-  const initial = statSync(target).mtimeMs;
   const deadline = Date.now() + 10000;
+  const writes = new Set<string>();
   let started = false;
   while (Date.now() < deadline) {
-    if (existsSync(wal) && statSync(target).mtimeMs !== initial) {
-      started = true;
-      break;
-    }
     try {
-      if (existsSync(wal) && statSync(wal).size > 0) {
-        started = true;
-        break;
+      if (existsSync(wal)) {
+        writes.add(String(statSync(wal, { bigint: true }).mtimeNs));
       }
     } catch {
       /* the writer may be mid-checkpoint */
+    }
+    if (writes.size >= 2) {
+      started = true;
+      break;
     }
   }
 
