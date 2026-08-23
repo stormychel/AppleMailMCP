@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MailStore } from "./types.ts";
@@ -17,9 +17,25 @@ export function mailRootForHome(home: string = homedir()): string {
 }
 
 export function isInsideLiveMailStore(path: string, home: string = homedir()): boolean {
-  const live = resolve(mailRootForHome(home));
-  const abs = resolve(path);
+  const live = canonicalPath(mailRootForHome(home)).toLowerCase();
+  const abs = canonicalPath(path).toLowerCase();
   return abs === live || abs.startsWith(live + "/");
+}
+
+/**
+ * realpath, not resolve: a symlink pointing at the live Envelope Index would
+ * otherwise slip past the guard and let SQLite open the store Mail is writing.
+ * Compared case-folded because APFS is case-insensitive by default — a false
+ * positive only costs us a snapshot, a false negative costs the invariant.
+ */
+function canonicalPath(path: string): string {
+  const abs = resolve(path);
+  try {
+    return realpathSync(abs);
+  } catch {
+    // The path need not exist yet; lexical resolution is the best we can do.
+    return abs;
+  }
 }
 
 export function findMailStore(home: string = homedir()): MailStore {
@@ -58,7 +74,19 @@ export function parseMailboxUrl(url: string): { scheme: string; accountId: strin
   }
   return {
     scheme: match[1].toLowerCase(),
-    accountId: decodeURIComponent(match[2]),
-    path: decodeURIComponent(match[3]),
+    accountId: safeDecode(match[2]),
+    path: safeDecode(match[3]),
   };
+}
+
+/**
+ * One malformed percent sequence in one mailbox url must not take down the
+ * whole listing. The raw value is still more useful than an exception.
+ */
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }

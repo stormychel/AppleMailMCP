@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -106,15 +106,67 @@ export function readOnlyUri(filePath: string, opts: { immutable?: boolean } = {}
   return uri.href;
 }
 
+const SNAPSHOT_ATTEMPTS = 3;
+
+/**
+ * The database and its -wal have to be cloned as two separate operations, so
+ * Mail can checkpoint in between: the WAL is then reset with a fresh salt and
+ * describes pages the cloned main image has never seen. SQLite replays it
+ * anyway and the reads come back wrong.
+ *
+ * Detect it the cheap way — fingerprint the live files either side of the
+ * clone and retry if anything moved. `PRAGMA quick_check` would be the
+ * thorough answer, but it measures 374ms on a 52MB store and the MCP server
+ * opens a fresh session per tool call, which would cost more than every query
+ * it protects. The live store is only ever read here; a bad snapshot is
+ * discarded, never written back.
+ */
 function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: string } {
-  const dir = mkdtempSync(join(tmpdir(), "applemailmcp-"));
-  const file = join(dir, basename(liveIndexPath));
-  cloneFile(liveIndexPath, file);
   const wal = liveIndexPath + "-wal";
-  if (existsSync(wal)) {
-    cloneFile(wal, file + "-wal");
+  let lastFingerprint = "";
+
+  for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
+    const dir = mkdtempSync(join(tmpdir(), "applemailmcp-"));
+    const file = join(dir, basename(liveIndexPath));
+    try {
+      const before = fingerprint(liveIndexPath, wal);
+      cloneFile(liveIndexPath, file);
+      if (existsSync(wal)) {
+        cloneFile(wal, file + "-wal");
+      }
+      const after = fingerprint(liveIndexPath, wal);
+      if (before === after) {
+        return { dir, file };
+      }
+      lastFingerprint = after;
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
-  return { dir, file };
+
+  throw new Error(
+    `Mail kept writing to ${liveIndexPath} during ${SNAPSHOT_ATTEMPTS} snapshot attempts ` +
+      `(last state ${lastFingerprint}). Retry in a moment.`,
+  );
+}
+
+/**
+ * Size and mtime of the whole trio. `bigint: true` is what exposes mtimeNs —
+ * the default millisecond mtime is coarse enough to miss a fast checkpoint.
+ */
+function fingerprint(indexPath: string, walPath: string): string {
+  return [indexPath, walPath, walPath.replace(/-wal$/, "-shm")]
+    .map((path) => {
+      try {
+        const stat = statSync(path, { bigint: true });
+        return `${stat.size}:${stat.mtimeNs}`;
+      } catch {
+        return "-";
+      }
+    })
+    .join("|");
 }
 
 function cloneFile(src: string, dest: string): void {

@@ -50,6 +50,17 @@ export function search(
   };
 }
 
+/**
+ * `mailboxes.url` stores percent-encoded path segments, so a caller asking for
+ * "Deleted Messages" never matched "…/Deleted%20Messages" and got a confident
+ * zero-result answer. Match either form; the slash is left alone so nested
+ * mailbox paths still work.
+ */
+function mailboxUrlVariants(name: string): string[] {
+  const encoded = name.split("/").map(encodeURIComponent).join("/");
+  return encoded === name ? [name] : [name, encoded];
+}
+
 function buildSearchSql(query: SearchQuery, limit: number): { sql: string; params: unknown[] } {
   const where: string[] = [];
   const params: unknown[] = [];
@@ -93,8 +104,12 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
     params.push(query.before);
   }
   if (query.mailbox) {
-    where.push("(mb.url LIKE ? ESCAPE '#' OR mb.url LIKE ? ESCAPE '#')");
-    params.push(likeContains(query.mailbox), `%/${escapeLike(query.mailbox)}`);
+    const clauses: string[] = [];
+    for (const variant of mailboxUrlVariants(query.mailbox)) {
+      clauses.push("mb.url LIKE ? ESCAPE '#'", "mb.url LIKE ? ESCAPE '#'");
+      params.push(likeContains(variant), `%/${escapeLike(variant)}`);
+    }
+    where.push(`(${clauses.join(" OR ")})`);
   }
   if (query.read !== undefined) {
     where.push("m.read = ?");
@@ -127,7 +142,7 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
         SELECT 1 FROM attachments a WHERE a.message = m.ROWID
       ) THEN 1 ELSE 0 END AS has_attachments
     FROM messages m
-    JOIN subjects sub ON sub.ROWID = m.subject
+    LEFT JOIN subjects sub ON sub.ROWID = m.subject
     LEFT JOIN addresses sender_addr ON sender_addr.ROWID = m.sender
     JOIN mailboxes mb ON mb.ROWID = m.mailbox
     ${whereSql}
