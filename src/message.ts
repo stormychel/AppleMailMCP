@@ -89,21 +89,32 @@ export function getThread(
       messages: seed.messages,
     };
   }
-  // The seed is fetched with includeDeleted, so the thread must be too, or
-  // get_thread on a deleted message returns a thread missing the very message
-  // that was asked for — right after the seed lookup proved it exists.
-  const thread = search(
-    index,
-    { conversationId, includeDeleted: true, limit: options.limit },
-    { store },
-  );
+  const thread = search(index, { conversationId, limit: options.limit }, { store });
+
+  // The seed is looked up with includeDeleted, so a deleted message can be
+  // asked about by id and then be missing from its own thread. Passing
+  // includeDeleted to the thread query as well would fix that but expose
+  // deleted siblings on every ordinary thread, so re-add only the seed, and
+  // only when the normal query filtered it out.
+  const messages = thread.messages.some((message) => message.id === id)
+    ? thread.messages
+    : [...thread.messages, ...seed.messages].sort(byNewestFirst);
+
   return {
     conversationId,
-    count: thread.count,
+    count: messages.length,
     limit: thread.limit,
     note: thread.note,
-    messages: thread.messages,
+    messages,
   };
+}
+
+/** Matches the SQL ORDER BY date_received DESC; undated rows sort last. */
+function byNewestFirst(a: SearchRow, b: SearchRow): number {
+  if (a.date === b.date) return 0;
+  if (a.date === null) return 1;
+  if (b.date === null) return -1;
+  return a.date < b.date ? 1 : -1;
 }
 
 function sliceBody(

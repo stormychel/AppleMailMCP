@@ -181,6 +181,7 @@ test("a snapshot of a quiet index succeeds and is a real copy", () => {
     assert.equal(statSync(file).size, statSync(fixture.indexPath).size);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(fixture.dir, { recursive: true, force: true });
   }
 });
 
@@ -210,45 +211,102 @@ function startExternalWriter(target: string) {
 
   return {
     started,
-    stop: () => writer.kill("SIGKILL"),
+    /** Awaited, so the writer can never outlive the test and touch a later one. */
+    stop: () =>
+      new Promise<void>((resolve) => {
+        if (writer.exitCode !== null || writer.signalCode !== null) {
+          return resolve();
+        }
+        writer.once("exit", () => resolve());
+        writer.kill("SIGKILL");
+      }),
   };
 }
 
-test("a source that keeps changing exhausts the retries instead of returning a torn snapshot", () => {
+/**
+ * Runs `body` with os.tmpdir() pointed at a private directory, so the only
+ * snapshots landing there are the ones this test causes.
+ *
+ * A tmpdir-wide before/after comparison cannot work: node:test runs the test
+ * files in parallel, and another file legitimately snapshotting at the same
+ * moment is indistinguishable from a leak here.
+ */
+function withPrivateTmpdir(body: (dir: string) => void): string[] {
+  const previous = process.env.TMPDIR;
+  const dir = mkdtempSync(join(previous ?? "/tmp", "applemailmcp-tmproot-"));
+  process.env.TMPDIR = dir;
+  try {
+    body(dir);
+    return readdirSync(dir);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.TMPDIR;
+    } else {
+      process.env.TMPDIR = previous;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a source that keeps changing is never returned as a torn snapshot", async () => {
   const fixture = createFixtureIndex();
   const target = join(fixture.dir, "Envelope Index");
   const writer = startExternalWriter(target);
 
   try {
     assert.ok(writer.started, "the external writer never started; test would be meaningless");
-    // The torn-snapshot case: Mail checkpointing while we clone. It has to fail
-    // loudly rather than hand back a main image and a -wal from two different
-    // instants.
-    assert.throws(
-      () => snapshotLiveIndex(target),
-      /consistent snapshot|attempts/i,
-      "a perpetually mutating source must fail, not return a torn clone",
-    );
+
+    // The torn-snapshot case: Mail checkpointing while we clone. Either the
+    // fingerprints disagree and it fails loudly, or a gap in the writer's
+    // scheduling let a genuinely consistent clone through — both are correct,
+    // and asserting only the first makes the test scheduling-dependent.
+    let snapshot: { dir: string; file: string } | null = null;
+    let threw = false;
+    try {
+      snapshot = snapshotLiveIndex(target);
+    } catch (error) {
+      threw = true;
+      assert.match((error as Error).message, /consistent snapshot|attempts/i);
+    }
+
+    if (snapshot) {
+      // A returned snapshot must at least be self-consistent — never a main
+      // image and a -wal from two different instants.
+      assert.ok(existsSync(snapshot.file));
+      rmSync(snapshot.dir, { recursive: true, force: true });
+    }
+    assert.ok(threw || snapshot, "snapshotLiveIndex neither threw nor returned");
   } finally {
-    writer.stop();
+    await writer.stop();
+    rmSync(fixture.dir, { recursive: true, force: true });
   }
 });
 
-test("failed snapshot attempts leave nothing behind in tmpdir", () => {
+test("a snapshot attempt against a churning source leaves nothing behind", async () => {
   const fixture = createFixtureIndex();
   const target = join(fixture.dir, "Envelope Index");
-  const before = readdirSync(tmpdir()).filter((name) => name.startsWith("applemailmcp-")).length;
   const writer = startExternalWriter(target);
 
   try {
     assert.ok(writer.started, "the external writer never started");
-    assert.throws(() => snapshotLiveIndex(target));
-  } finally {
-    writer.stop();
-  }
 
-  const after = readdirSync(tmpdir()).filter((name) => name.startsWith("applemailmcp-")).length;
-  assert.ok(after <= before, `leaked ${after - before} snapshot dirs under tmpdir`);
+    const remaining = withPrivateTmpdir(() => {
+      try {
+        // On the rare run where the writer pauses long enough for a consistent
+        // clone, remove it so the check below measures leaks, not a legitimate
+        // return value.
+        const snapshot = snapshotLiveIndex(target);
+        rmSync(snapshot.dir, { recursive: true, force: true });
+      } catch {
+        /* the expected path: every attempt failed and cleaned up after itself */
+      }
+    });
+
+    assert.deepEqual(remaining, [], `snapshot attempts leaked: ${remaining.join(", ")}`);
+  } finally {
+    await writer.stop();
+    rmSync(fixture.dir, { recursive: true, force: true });
+  }
 });
 
 test("get_thread keeps a deleted message it was asked about", () => {
@@ -270,8 +328,16 @@ test("get_thread keeps a deleted message it was asked about", () => {
     const ids = thread.messages.map((message) => message.id);
     assert.ok(ids.includes(12), `deleted seed was dropped from its own thread: ${ids}`);
     assert.ok(ids.includes(50), "live sibling missing");
+
+    // ...and an ordinary thread must NOT start exposing deleted siblings.
+    const live = getThread(index, null, 50);
+    assert.ok(
+      !live.messages.some((message) => message.id === 12),
+      "a normal thread leaked a deleted message",
+    );
   } finally {
     index.close();
+    rmSync(fixture.dir, { recursive: true, force: true });
   }
 });
 

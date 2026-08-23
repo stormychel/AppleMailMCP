@@ -6,7 +6,7 @@
 //
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { BodyAvailability, MailStore } from "./types.ts";
 import { parseMailboxUrl } from "./store.ts";
 
@@ -98,24 +98,35 @@ function candidateMboxDirs(accountDir: string, mailboxPath: string): string[] {
     return [];
   }
   const segments = mailboxPath.split("/").filter((segment) => segment.length > 0);
-  if (segments.length === 0) {
+  // mailboxes.url is decoded before it gets here, so '%2e%2e' arrives as '..'.
+  // These paths come from the index rather than a tool argument, but a mailbox
+  // name must never be able to walk out of its own account directory.
+  if (segments.length === 0 || segments.some((segment) => segment === "." || segment === "..")) {
     return [];
   }
 
+  const safePath = segments.join("/");
   const candidates = [
     join(accountDir, ...segments.map((segment) => `${segment}.mbox`)),
-    join(accountDir, `${mailboxPath}.mbox`),
+    join(accountDir, `${safePath}.mbox`),
   ];
   if (segments.length > 2) {
     candidates.push(join(accountDir, `${segments[0]}.mbox`, `${segments.slice(1).join("/")}.mbox`));
   }
 
+  const root = resolve(accountDir);
   const seen = new Set<string>();
   return candidates.filter((dir) => {
     if (seen.has(dir)) {
       return false;
     }
     seen.add(dir);
+    // Belt and braces: whatever the segments were, the result has to land
+    // inside the account directory.
+    const abs = resolve(dir);
+    if (abs !== root && !abs.startsWith(root + sep)) {
+      return false;
+    }
     return existsSync(dir) && statSync(dir).isDirectory();
   });
 }

@@ -18,9 +18,20 @@ export function parseDateInput(value: string): number {
     // A compact date is far more likely than an epoch of the same shape:
     // "20240101" as seconds is August 1970, which silently matches everything.
     if (/^\d{8}$/.test(trimmed)) {
-      const iso = `${trimmed.slice(0, 4)}-${trimmed.slice(4, 6)}-${trimmed.slice(6, 8)}`;
-      const compact = Date.parse(iso);
-      if (!Number.isNaN(compact)) {
+      const year = trimmed.slice(0, 4);
+      const month = trimmed.slice(4, 6);
+      const day = trimmed.slice(6, 8);
+      const compact = Date.parse(`${year}-${month}-${day}T00:00:00Z`);
+      // Date.parse silently rolls an impossible date forward — 2023-02-29
+      // becomes 2023-03-01 — so check the parts survived the round trip rather
+      // than quietly searching from the wrong day.
+      const roundTrip = new Date(compact);
+      if (
+        !Number.isNaN(compact) &&
+        roundTrip.getUTCFullYear() === Number(year) &&
+        roundTrip.getUTCMonth() + 1 === Number(month) &&
+        roundTrip.getUTCDate() === Number(day)
+      ) {
         return Math.floor(compact / 1000);
       }
       throw new Error(`Invalid date: ${value} (use ISO-8601, e.g. 2024-01-01)`);
