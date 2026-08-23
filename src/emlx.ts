@@ -6,7 +6,7 @@
 //
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { BodyAvailability, MailStore } from "./types.ts";
 import { parseMailboxUrl } from "./store.ts";
 
@@ -26,15 +26,23 @@ export function peekBodyFile(store: MailStore, rowId: number, mailboxUrl: string
 }
 
 export function resolveBodyFile(store: MailStore, rowId: number, mailboxUrl: string): ResolvedBody {
+  // Anchor every check to the account directory, never to an intermediate one.
+  // The UUID and Data directories between the .mbox and the message can be
+  // symlinks too, and checking the file against its own parent would use that
+  // already-external directory as the root.
+  const parsed = parseMailboxUrl(mailboxUrl);
+  if (!isSafeSegment(parsed.accountId)) {
+    return { status: "unavailable", path: null };
+  }
+  const accountDir = join(store.versionDir, parsed.accountId);
+
   for (const messagesDir of messageDirs(store, mailboxUrl, rowId)) {
-    // The directory was already confined, but the .emlx inside it can itself be
-    // a symlink pointing anywhere, so the file has to be checked as well.
     const full = join(messagesDir, `${rowId}.emlx`);
-    if (existsSync(full) && isContained(full, messagesDir)) {
+    if (existsSync(full) && isContained(full, accountDir)) {
       return { status: "full", path: full };
     }
     const partial = join(messagesDir, `${rowId}.partial.emlx`);
-    if (existsSync(partial) && isContained(partial, messagesDir)) {
+    if (existsSync(partial) && isContained(partial, accountDir)) {
       return { status: "partial", path: partial };
     }
   }
@@ -55,9 +63,24 @@ export function resolveBodyFile(store: MailStore, rowId: number, mailboxUrl: str
  */
 function isContained(candidate: string, parent: string): boolean {
   try {
-    const child = realpathSync(candidate).toLowerCase();
-    const root = realpathSync(parent).toLowerCase();
-    return child === root || child.startsWith(root + sep);
+    const root = statSync(realpathSync(parent));
+    let current = realpathSync(candidate);
+
+    // Walk up by device and inode rather than comparing path strings. A
+    // case-sensitive comparison rejected legitimate paths on case-insensitive
+    // APFS; case-folding then admitted a genuinely different directory on a
+    // case-sensitive volume. Identity has neither failure mode.
+    for (;;) {
+      const here = statSync(current);
+      if (here.dev === root.dev && here.ino === root.ino) {
+        return true;
+      }
+      const next = dirname(current);
+      if (next === current) {
+        return false;
+      }
+      current = next;
+    }
   } catch {
     return false;
   }
@@ -105,9 +128,10 @@ function mailboxRoots(store: MailStore, mailboxUrl: string): string[] {
   const roots: string[] = [];
   for (const mbox of candidateMboxDirs(accountDir, parsed.path)) {
     for (const entry of safeReaddir(mbox)) {
-      const data = join(mbox, entry, "Data");
-      if (existsSync(data)) {
-        roots.push(join(mbox, entry));
+      const root = join(mbox, entry);
+      const data = join(root, "Data");
+      if (existsSync(data) && isContained(root, accountDir) && isContained(data, accountDir)) {
+        roots.push(root);
       }
     }
   }

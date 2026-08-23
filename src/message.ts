@@ -132,9 +132,14 @@ export function getThread(
  * reverse the SQL ordering.
  */
 function byNewestFirst(a: SearchRow, b: SearchRow): number {
-  // An unparseable date is treated exactly like a missing one and sorts last;
-  // returning 0 for NaN left those rows interleaved among valid ones.
-  return instantOf(b) - instantOf(a);
+  // Compared, not subtracted: two undated rows are both -Infinity, and
+  // -Infinity minus -Infinity is NaN, which makes the comparator non-total.
+  const left = instantOf(a);
+  const right = instantOf(b);
+  if (left === right) {
+    return 0;
+  }
+  return left > right ? -1 : 1;
 }
 
 function instantOf(row: SearchRow): number {

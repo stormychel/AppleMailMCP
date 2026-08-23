@@ -189,23 +189,46 @@ test("a snapshot of a quiet index succeeds and is a real copy", () => {
  * snapshotLiveIndex is fully synchronous, so a JS timer can never fire while it
  * runs — simulating a concurrent writer needs a real second process, the same
  * way Mail itself is one.
+ *
+ * The writer drives SQLite in WAL mode rather than appending bytes to the file:
+ * only real transactions produce a -wal and checkpoint it, which is the pair
+ * the snapshot logic has to catch mid-flight. Appending raw bytes exercised a
+ * different kind of damage entirely.
  */
 function startExternalWriter(target: string) {
-  const writer = spawn("/bin/sh", ["-c", `while true; do printf x >> "${target}"; done`], {
+  const script = `
+    import { DatabaseSync } from "node:sqlite";
+    const db = new DatabaseSync(process.env.TARGET);
+    db.exec("PRAGMA journal_mode=WAL");
+    for (;;) {
+      db.exec("INSERT INTO subjects (subject) VALUES ('churn')");
+      db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    }
+  `;
+  const writer = spawn(process.execPath, ["--input-type=module", "-e", script], {
     stdio: "ignore",
+    env: { ...process.env, TARGET: target },
   });
 
-  // spawn returns before the shell has actually started writing. Without
-  // waiting, the snapshot can finish first and legitimately succeed, so the
-  // test would be racy rather than wrong. Spin synchronously — the writer is a
-  // separate process and makes progress regardless of this thread.
-  const initial = statSync(target).size;
-  const deadline = Date.now() + 5000;
+  // spawn returns before the writer has done anything. Wait for a -wal to
+  // appear and the database to actually move, or the snapshot could finish
+  // first and legitimately succeed, making the test racy rather than wrong.
+  const wal = `${target}-wal`;
+  const initial = statSync(target).mtimeMs;
+  const deadline = Date.now() + 10000;
   let started = false;
   while (Date.now() < deadline) {
-    if (statSync(target).size > initial) {
+    if (existsSync(wal) && statSync(target).mtimeMs !== initial) {
       started = true;
       break;
+    }
+    try {
+      if (existsSync(wal) && statSync(wal).size > 0) {
+        started = true;
+        break;
+      }
+    } catch {
+      /* the writer may be mid-checkpoint */
     }
   }
 
@@ -554,4 +577,50 @@ test("re-adding a deleted seed does not exceed the requested limit", () => {
     index.close();
     rmSync(fixture.dir, { recursive: true, force: true });
   }
+});
+
+test("an intermediate mailbox directory symlinked outside is refused", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-uuidlink-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const mbox = join(versionDir, "AAA-111", "Inbox.mbox");
+  mkdirSync(mbox, { recursive: true });
+
+  // The .mbox is legitimate; the UUID directory inside it is the symlink. That
+  // used to pass, and the file check then used the external directory as its
+  // own containment root.
+  const outside = mkdtempSync(join(tmpdir(), "applemailmcp-uuidout-"));
+  const messages = join(outside, ...rowIdDataSubpath(121906).split("/"));
+  mkdirSync(messages, { recursive: true });
+  writeFileSync(join(messages, "121906.emlx"), buildEmlx("Subject: stolen\r\n\r\nbody\r\n"));
+  symlinkSync(outside, join(mbox, "UUID-1"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  assert.equal(
+    peekBodyFile(store, 121906, "imap://AAA-111/Inbox").status,
+    "unavailable",
+    "a symlinked UUID directory escaped the account",
+  );
+});
+
+test("containment survives a casing difference in the path", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-case-"));
+  const versionDir = join(home, "Library", "Mail", "V10");
+  const messages = join(
+    versionDir, "AAA-111", "Inbox.mbox", "UUID-1",
+    ...rowIdDataSubpath(121906).split("/"),
+  );
+  mkdirSync(messages, { recursive: true });
+  writeFileSync(join(messages, "121906.emlx"), buildEmlx("Subject: fine\r\n\r\nbody\r\n"));
+
+  // On case-insensitive APFS this is the same directory spelled differently.
+  // A case-sensitive string comparison reported the body unavailable; blanket
+  // case-folding would wrongly admit a genuinely different directory on a
+  // case-sensitive volume. Identity by inode has neither failure mode.
+  const store = {
+    mailRoot: join(home, "Library", "Mail"),
+    version: "V10",
+    versionDir: join(home, "Library", "Mail", "V10"),
+    indexPath: "",
+  };
+  assert.equal(peekBodyFile(store, 121906, "imap://AAA-111/Inbox").status, "full");
 });
