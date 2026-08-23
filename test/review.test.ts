@@ -18,14 +18,26 @@ import { search } from "../src/search.ts";
 import { isInsideLiveMailStore, parseMailboxUrl } from "../src/store.ts";
 import { createFixtureIndex } from "./fixture.ts";
 
-/** A fixture with one message parked in the percent-encoded mailbox. */
+/**
+ * Mailbox 2 is the encoded target. Mailbox 4 is the decoy that catches a
+ * `%` left unescaped: as a LIKE wildcard, `Sent%20Messages` would also match
+ * `SentX20Messages`. Mailbox 5 covers a nested, encoded path.
+ */
 function indexWithEncodedMailbox() {
   const fixture = createFixtureIndex();
   const db = new DatabaseSync(fixture.indexPath);
   db.exec(`
-    INSERT INTO subjects (ROWID, subject) VALUES (40, 'Filed under a space');
-    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size)
-      VALUES (40, 1, 40, 1700009000, 1700009100, 2, 1, 0, 0, 140, 100);
+    INSERT INTO mailboxes (ROWID, url, total_count, unread_count) VALUES
+      (4, 'imap://AAA-111/SentX20Messages', 0, 0),
+      (5, 'imap://AAA-111/Archive/2026%20Q3', 0, 0);
+    INSERT INTO subjects (ROWID, subject) VALUES
+      (40, 'Filed under a space'),
+      (41, 'Wildcard decoy'),
+      (42, 'Filed under a nested space');
+    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size) VALUES
+      (40, 1, 40, 1700009000, 1700009100, 2, 1, 0, 0, 140, 100),
+      (41, 1, 41, 1700009200, 1700009300, 4, 1, 0, 0, 141, 100),
+      (42, 1, 42, 1700009400, 1700009500, 5, 1, 0, 0, 142, 100);
   `);
   db.close();
   return openIndex(fixture.indexPath);
@@ -44,6 +56,35 @@ test("a mailbox name with a space matches its percent-encoded url", () => {
     // Callers who already know the encoded form must still work.
     const encoded = search(index, { mailbox: "Sent%20Messages" });
     assert.equal(encoded.count, 1);
+    assert.equal(encoded.messages[0]?.subject, "Filed under a space");
+  } finally {
+    index.close();
+  }
+});
+
+test("the encoded percent is a literal, not a LIKE wildcard", () => {
+  const index = indexWithEncodedMailbox();
+  try {
+    // Unescaped, the '%' in 'Sent%20Messages' is a wildcard and would drag in
+    // 'SentX20Messages' too. escapeLike has to make it literal.
+    const result = search(index, { mailbox: "Sent Messages" });
+    assert.equal(result.count, 1);
+    assert.ok(
+      result.messages.every((message) => !message.mailbox.includes("SentX20Messages")),
+      "the percent was treated as a wildcard and matched an unrelated mailbox",
+    );
+  } finally {
+    index.close();
+  }
+});
+
+test("a nested mailbox path with a space still matches", () => {
+  const index = indexWithEncodedMailbox();
+  try {
+    // The slash must survive encoding, or nested mailboxes stop resolving.
+    const result = search(index, { mailbox: "Archive/2026 Q3" });
+    assert.equal(result.count, 1);
+    assert.equal(result.messages[0]?.subject, "Filed under a nested space");
   } finally {
     index.close();
   }
