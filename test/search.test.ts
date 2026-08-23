@@ -117,12 +117,25 @@ describe("write protection", () => {
     assert.throws(() => {
       index.all("UPDATE messages SET read = 1");
     }, /only SELECT/);
-    assert.throws(() => {
-      // authorizer is the second line of defence if the SELECT guard is bypassed
-      (index as unknown as { get: (sql: string) => unknown }).get(
-        "SELECT 1 WHERE (SELECT 1 FROM (UPDATE messages SET read = 1))",
-      );
-    });
+    // The authorizer is the second line of defence if the SELECT guard is
+    // bypassed, so it has to be tested with SQL that PARSES and that the guard
+    // actually lets through. The previous version of this assertion used a
+    // statement with a syntax error, which threw whether or not an authorizer
+    // was installed — it passed with setAuthorizer deleted entirely.
+    //
+    // This one starts with SELECT (so assertSelect admits it) and is valid SQL,
+    // but reads a pragma table-valued function, which is SQLITE_PRAGMA and not
+    // in READ_ACTIONS. Only the authorizer can reject it.
+    const authorized = index as unknown as { all: (sql: string) => unknown };
+    assert.throws(
+      () => authorized.all("SELECT * FROM pragma_table_info('messages')"),
+      /not authorized/,
+      "the authorizer must deny a non-read action the SELECT guard admits",
+    );
+    // ...while an ordinary read through the same path still works, so the
+    // assertion above is not just proving the database is broken.
+    const rows = authorized.all("SELECT COUNT(*) AS n FROM messages") as Array<{ n: number }>;
+    assert.equal(rows[0]?.n, 3);
     const writable = new DatabaseSync(fixture.indexPath);
     const before = writable.prepare("SELECT read FROM messages WHERE ROWID = 10").get() as { read: number };
     assert.equal(before.read, 0);

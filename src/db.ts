@@ -47,9 +47,14 @@ export class ReadOnlyIndex {
   }
 
   close(): void {
-    this.#db.close();
-    if (this.snapshotDir) {
-      rmSync(this.snapshotDir, { recursive: true, force: true });
+    // The snapshot is a full clone of the index; if close() throws it must
+    // still be removed, or every failing call leaks one under tmpdir.
+    try {
+      this.#db.close();
+    } finally {
+      if (this.snapshotDir) {
+        rmSync(this.snapshotDir, { recursive: true, force: true });
+      }
     }
   }
 }
@@ -121,13 +126,18 @@ const SNAPSHOT_ATTEMPTS = 3;
  * it protects. The live store is only ever read here; a bad snapshot is
  * discarded, never written back.
  */
-function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: string } {
+export function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: string } {
   const wal = liveIndexPath + "-wal";
   let lastFingerprint = "";
+
+  let lastError: Error | null = null;
 
   for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
     const dir = mkdtempSync(join(tmpdir(), "applemailmcp-"));
     const file = join(dir, basename(liveIndexPath));
+    // `return` inside the try still runs the finally, so the success path has
+    // to opt out of cleanup explicitly or it deletes the snapshot it just took.
+    let keepSnapshot = false;
     try {
       const before = fingerprint(liveIndexPath, wal);
       cloneFile(liveIndexPath, file);
@@ -136,32 +146,47 @@ function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: string }
       }
       const after = fingerprint(liveIndexPath, wal);
       if (before === after) {
+        keepSnapshot = true;
         return { dir, file };
       }
       lastFingerprint = after;
     } catch (error) {
-      rmSync(dir, { recursive: true, force: true });
-      throw error;
+      // Mail closing the database can delete the -wal between existsSync and
+      // cloneFile. That is the race we are already retrying for, not a reason
+      // to give up on the first go.
+      lastError = error as Error;
+    } finally {
+      if (!keepSnapshot) {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
-    rmSync(dir, { recursive: true, force: true });
   }
 
   throw new Error(
-    `Mail kept writing to ${liveIndexPath} during ${SNAPSHOT_ATTEMPTS} snapshot attempts ` +
-      `(last state ${lastFingerprint}). Retry in a moment.`,
+    `Could not take a consistent snapshot of ${liveIndexPath} in ${SNAPSHOT_ATTEMPTS} attempts. ` +
+      (lastError
+        ? `Last error: ${lastError.message}`
+        : `Mail kept writing (last state ${lastFingerprint}).`) +
+      " Retry in a moment.",
   );
 }
 
 /**
- * Size and mtime of the whole trio. `bigint: true` is what exposes mtimeNs —
- * the default millisecond mtime is coarse enough to miss a fast checkpoint.
+ * Size, mtime and inode generation of the whole trio. `bigint: true` is what
+ * exposes mtimeNs — the default millisecond mtime is coarse enough to miss a
+ * fast checkpoint.
+ *
+ * mtime resolution is a filesystem property, not a guarantee: on a 1-second
+ * granularity volume (HFS+) a WAL restart within the same second that happens
+ * to preserve file size would look unchanged. `ino` and `ctimeNs` are folded in
+ * because a WAL restart replaces the file, which moves both.
  */
 function fingerprint(indexPath: string, walPath: string): string {
   return [indexPath, walPath, walPath.replace(/-wal$/, "-shm")]
     .map((path) => {
       try {
         const stat = statSync(path, { bigint: true });
-        return `${stat.size}:${stat.mtimeNs}`;
+        return `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`;
       } catch {
         return "-";
       }

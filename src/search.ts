@@ -57,8 +57,23 @@ export function search(
  * mailbox paths still work.
  */
 function mailboxUrlVariants(name: string): string[] {
-  const encoded = name.split("/").map(encodeURIComponent).join("/");
-  return encoded === name ? [name] : [name, encoded];
+  const variants: string[] = [];
+  // Mail encodes an already-normalised name, and the normalisation it used is
+  // not necessarily the one the caller typed: "Envoyés" composed (NFC) and
+  // decomposed (NFD) percent-encode to different strings, so matching only the
+  // typed form gives another confident zero-result answer on accented names.
+  for (const form of ["NFC", "NFD"] as const) {
+    let normalised: string;
+    try {
+      normalised = name.normalize(form);
+    } catch {
+      normalised = name;
+    }
+    variants.push(normalised);
+    // The slash is left alone so nested mailbox paths keep resolving.
+    variants.push(normalised.split("/").map(encodeURIComponent).join("/"));
+  }
+  return [...new Set(variants)];
 }
 
 function buildSearchSql(query: SearchQuery, limit: number): { sql: string; params: unknown[] } {

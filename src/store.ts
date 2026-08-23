@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { MailStore } from "./types.ts";
@@ -19,7 +19,27 @@ export function mailRootForHome(home: string = homedir()): string {
 export function isInsideLiveMailStore(path: string, home: string = homedir()): boolean {
   const live = canonicalPath(mailRootForHome(home)).toLowerCase();
   const abs = canonicalPath(path).toLowerCase();
-  return abs === live || abs.startsWith(live + "/");
+  if (abs === live || abs.startsWith(live + "/")) {
+    return true;
+  }
+  // realpath resolves symlinks but not hardlinks, and a hardlink to the live
+  // Envelope Index is the same inode under a different name. Only reachable
+  // via an explicit --index, but the invariant should not depend on that.
+  return sharesInodeWithLiveIndex(abs, home);
+}
+
+function sharesInodeWithLiveIndex(absolutePath: string, home: string): boolean {
+  try {
+    const candidate = statSync(absolutePath);
+    if (candidate.nlink < 2) {
+      return false;
+    }
+    // The version directory is discovered, never assumed — V10 today, V11 next.
+    const liveIndex = statSync(findMailStore(home).indexPath);
+    return candidate.dev === liveIndex.dev && candidate.ino === liveIndex.ino;
+  } catch {
+    return false;
+  }
 }
 
 /**

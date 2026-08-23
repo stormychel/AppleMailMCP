@@ -78,7 +78,9 @@ export function getThread(
     throw new Error(`Message ${id}: ${NOT_FOUND_LOCALLY}`);
   }
   const conversationId = seed.messages[0].conversationId;
-  if (!conversationId) {
+  // A shared sentinel (0 or -1) means "not threaded". Treating only 0 that way
+  // would return up to `limit` unrelated messages dressed up as a thread.
+  if (!conversationId || conversationId <= 0) {
     return {
       conversationId: 0,
       count: 1,
@@ -87,7 +89,14 @@ export function getThread(
       messages: seed.messages,
     };
   }
-  const thread = search(index, { conversationId, limit: options.limit }, { store });
+  // The seed is fetched with includeDeleted, so the thread must be too, or
+  // get_thread on a deleted message returns a thread missing the very message
+  // that was asked for — right after the seed lookup proved it exists.
+  const thread = search(
+    index,
+    { conversationId, includeDeleted: true, limit: options.limit },
+    { store },
+  );
   return {
     conversationId,
     count: thread.count,

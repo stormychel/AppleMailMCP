@@ -35,8 +35,12 @@ export function createMailServer(sessionFactory: () => MailSession = () => openS
   });
 
   const withSession = async (fn: (session: MailSession) => Promise<unknown> | unknown) => {
-    const session = sessionFactory();
+    // Opening the session is inside the try on purpose: a locked index, an
+    // exhausted snapshot retry or a missing Full Disk Access grant has to come
+    // back in the same {error: ...} envelope as every other failure.
+    let session: MailSession | null = null;
     try {
+      session = sessionFactory();
       const result = await fn(session);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
@@ -48,7 +52,7 @@ export function createMailServer(sessionFactory: () => MailSession = () => openS
         content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
       };
     } finally {
-      session.close();
+      session?.close();
     }
   };
 

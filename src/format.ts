@@ -15,6 +15,16 @@ export function epochToIso(epoch: number | null | undefined): string | null {
 export function parseDateInput(value: string): number {
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) {
+    // A compact date is far more likely than an epoch of the same shape:
+    // "20240101" as seconds is August 1970, which silently matches everything.
+    if (/^\d{8}$/.test(trimmed)) {
+      const iso = `${trimmed.slice(0, 4)}-${trimmed.slice(4, 6)}-${trimmed.slice(6, 8)}`;
+      const compact = Date.parse(iso);
+      if (!Number.isNaN(compact)) {
+        return Math.floor(compact / 1000);
+      }
+      throw new Error(`Invalid date: ${value} (use ISO-8601, e.g. 2024-01-01)`);
+    }
     const asNumber = Number(trimmed);
     return asNumber > 1e12 ? Math.floor(asNumber / 1000) : asNumber;
   }

@@ -16,14 +16,38 @@ export function htmlToText(html: string): string {
     .replace(/<\/tr>/gi, "\n")
     .replace(/<\/li>/gi, "\n")
     .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
+    // One pass, so '&amp;' is never expanded early and re-read as the start of
+    // another entity: '&amp;lt;' must stay '&lt;', not become '<'.
+    // fromCodePoint, not fromCharCode, or astral entities like &#128512; garble.
+    .replace(
+      /&(nbsp|amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi,
+      (match, token: string) => decodeEntity(token) ?? match,
+    )
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+function decodeEntity(token: string): string | null {
+  const named = NAMED_ENTITIES[token.toLowerCase()];
+  if (named !== undefined) {
+    return named;
+  }
+  const code = token.startsWith("#x") || token.startsWith("#X")
+    ? parseInt(token.slice(2), 16)
+    : Number(token.slice(1));
+  // Lone surrogates and out-of-range values would throw out of fromCodePoint.
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+    return null;
+  }
+  return String.fromCodePoint(code);
 }

@@ -8,12 +8,27 @@
 //
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { openIndex } from "../src/db.ts";
+import { openIndex, snapshotLiveIndex } from "../src/db.ts";
+import { parseDateInput } from "../src/format.ts";
+import { htmlToText } from "../src/html.ts";
+import { buildEmlx, peekBodyFile, rowIdDataSubpath } from "../src/emlx.ts";
+import { getThread } from "../src/message.ts";
 import { search } from "../src/search.ts";
 import { isInsideLiveMailStore, parseMailboxUrl } from "../src/store.ts";
 import { createFixtureIndex } from "./fixture.ts";
@@ -151,4 +166,158 @@ test("a malformed percent sequence does not take down the whole listing", () => 
 
   const good = parseMailboxUrl("imap://AAA-111/Sent%20Messages");
   assert.equal(good.path, "Sent Messages");
+});
+
+test("a snapshot of a quiet index succeeds and is a real copy", () => {
+  const fixture = createFixtureIndex();
+  const { dir, file } = snapshotLiveIndex(fixture.indexPath);
+  try {
+    assert.ok(existsSync(file), "snapshot file was created");
+    assert.notEqual(file, fixture.indexPath, "snapshot is not the source");
+    // The success path must NOT be cleaned up by the retry loop's finally —
+    // a `return` inside a try still runs it, which deleted the snapshot before
+    // SQLite could open it.
+    assert.ok(existsSync(dir), "snapshot directory survived the retry loop");
+    assert.equal(statSync(file).size, statSync(fixture.indexPath).size);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * snapshotLiveIndex is fully synchronous, so a JS timer can never fire while it
+ * runs — simulating a concurrent writer needs a real second process, the same
+ * way Mail itself is one.
+ */
+function startExternalWriter(target: string) {
+  const writer = spawn("/bin/sh", ["-c", `while true; do printf x >> "${target}"; done`], {
+    stdio: "ignore",
+  });
+
+  // spawn returns before the shell has actually started writing. Without
+  // waiting, the snapshot can finish first and legitimately succeed, so the
+  // test would be racy rather than wrong. Spin synchronously — the writer is a
+  // separate process and makes progress regardless of this thread.
+  const initial = statSync(target).size;
+  const deadline = Date.now() + 5000;
+  let started = false;
+  while (Date.now() < deadline) {
+    if (statSync(target).size > initial) {
+      started = true;
+      break;
+    }
+  }
+
+  return {
+    started,
+    stop: () => writer.kill("SIGKILL"),
+  };
+}
+
+test("a source that keeps changing exhausts the retries instead of returning a torn snapshot", () => {
+  const fixture = createFixtureIndex();
+  const target = join(fixture.dir, "Envelope Index");
+  const writer = startExternalWriter(target);
+
+  try {
+    assert.ok(writer.started, "the external writer never started; test would be meaningless");
+    // The torn-snapshot case: Mail checkpointing while we clone. It has to fail
+    // loudly rather than hand back a main image and a -wal from two different
+    // instants.
+    assert.throws(
+      () => snapshotLiveIndex(target),
+      /consistent snapshot|attempts/i,
+      "a perpetually mutating source must fail, not return a torn clone",
+    );
+  } finally {
+    writer.stop();
+  }
+});
+
+test("failed snapshot attempts leave nothing behind in tmpdir", () => {
+  const fixture = createFixtureIndex();
+  const target = join(fixture.dir, "Envelope Index");
+  const before = readdirSync(tmpdir()).filter((name) => name.startsWith("applemailmcp-")).length;
+  const writer = startExternalWriter(target);
+
+  try {
+    assert.ok(writer.started, "the external writer never started");
+    assert.throws(() => snapshotLiveIndex(target));
+  } finally {
+    writer.stop();
+  }
+
+  const after = readdirSync(tmpdir()).filter((name) => name.startsWith("applemailmcp-")).length;
+  assert.ok(after <= before, `leaked ${after - before} snapshot dirs under tmpdir`);
+});
+
+test("get_thread keeps a deleted message it was asked about", () => {
+  const fixture = createFixtureIndex();
+  const db = new DatabaseSync(fixture.indexPath);
+  // Message 12 is deleted and shares conversation 101 with a live sibling.
+  db.exec(`
+    INSERT INTO subjects (ROWID, subject) VALUES (50, 'Live sibling');
+    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size)
+      VALUES (50, 1, 50, 1600000100, 1600000100, 1, 1, 0, 0, 101, 60);
+  `);
+  db.close();
+
+  const index = openIndex(fixture.indexPath);
+  try {
+    // The seed lookup uses includeDeleted, so the thread query must too —
+    // otherwise get_thread proves the message exists and then omits it.
+    const thread = getThread(index, null, 12);
+    const ids = thread.messages.map((message) => message.id);
+    assert.ok(ids.includes(12), `deleted seed was dropped from its own thread: ${ids}`);
+    assert.ok(ids.includes(50), "live sibling missing");
+  } finally {
+    index.close();
+  }
+});
+
+test("a compact date is read as a date, not an epoch", () => {
+  // "20240101" as unix seconds is August 1970, which silently matched everything.
+  const compact = parseDateInput("20240101");
+  assert.equal(new Date(compact * 1000).getUTCFullYear(), 2024);
+  // A genuine epoch is still an epoch.
+  assert.equal(parseDateInput("1700000000"), 1700000000);
+  assert.equal(parseDateInput("1700000000000"), 1700000000);
+  assert.throws(() => parseDateInput("20241399"), /Invalid date/);
+});
+
+test("html entities decode once, and astral characters survive", () => {
+  // '&amp;lt;' must stay '&lt;'; decoding '&amp;' first turned it into '<'.
+  assert.equal(htmlToText("<p>a &amp;lt; b</p>"), "a &lt; b");
+  assert.equal(htmlToText("<p>a &lt; b &amp; c</p>"), "a < b & c");
+  // fromCharCode garbled anything above the BMP.
+  assert.equal(htmlToText("<p>&#128512;</p>"), "\u{1F600}");
+  assert.equal(htmlToText("<p>&#x1F600;</p>"), "\u{1F600}");
+});
+
+test("a mailbox three segments deep resolves its body file", () => {
+  const home = mkdtempSync(join(tmpdir(), "applemailmcp-deep-"));
+  const account = "AAA-111";
+  const versionDir = join(home, "Library", "Mail", "V10");
+  // Mail nests segment by segment: A/B/C lives at A.mbox/B.mbox/C.mbox.
+  // Only the first slash used to be special-cased, so everything deeper
+  // silently reported bodyStatus "unavailable" though the .emlx was right there.
+  const deep = join(
+    versionDir, account, "A.mbox", "B.mbox", "C.mbox", "UUID-1",
+    ...rowIdDataSubpath(121906).split("/"),
+  );
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "121906.emlx"), buildEmlx("Subject: deep\r\n\r\nbody\r\n"));
+
+  const store = { mailRoot: join(home, "Library", "Mail"), version: "V10", versionDir, indexPath: "" };
+  const resolved = peekBodyFile(store, 121906, `imap://${account}/A/B/C`);
+  assert.equal(resolved.status, "full", "deep mailbox body was not found");
+
+  // Two segments must keep working too.
+  const shallow = join(
+    versionDir, account, "A.mbox", "B.mbox", "UUID-2",
+    ...rowIdDataSubpath(121907).split("/"),
+  );
+  mkdirSync(shallow, { recursive: true });
+  writeFileSync(join(shallow, "121907.emlx"), buildEmlx("Subject: shallow\r\n\r\nbody\r\n"));
+  assert.equal(peekBodyFile(store, 121907, `imap://${account}/A/B`).status, "full");
 });

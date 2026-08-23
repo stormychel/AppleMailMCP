@@ -83,18 +83,41 @@ function mailboxRoots(store: MailStore, mailboxUrl: string): string[] {
   return roots;
 }
 
+/**
+ * Mail nests a mailbox path segment-by-segment: `A/B/C` lives at
+ * `A.mbox/B.mbox/C.mbox`. Special-casing only the first slash resolved two
+ * segments and silently reported every deeper mailbox's bodies as
+ * "unavailable" — a wrong answer rather than an error.
+ *
+ * The flat `A/B/C.mbox` form is kept as a fallback because some stores do use
+ * it, and the older single-slash split is kept so nothing that resolved before
+ * stops resolving now.
+ */
 function candidateMboxDirs(accountDir: string, mailboxPath: string): string[] {
   if (!mailboxPath) {
     return [];
   }
-  const candidates = [join(accountDir, `${mailboxPath}.mbox`)];
-  const slash = mailboxPath.indexOf("/");
-  if (slash > 0) {
-    const head = mailboxPath.slice(0, slash);
-    const tail = mailboxPath.slice(slash + 1);
-    candidates.push(join(accountDir, `${head}.mbox`, `${tail}.mbox`));
+  const segments = mailboxPath.split("/").filter((segment) => segment.length > 0);
+  if (segments.length === 0) {
+    return [];
   }
-  return candidates.filter((dir) => existsSync(dir) && statSync(dir).isDirectory());
+
+  const candidates = [
+    join(accountDir, ...segments.map((segment) => `${segment}.mbox`)),
+    join(accountDir, `${mailboxPath}.mbox`),
+  ];
+  if (segments.length > 2) {
+    candidates.push(join(accountDir, `${segments[0]}.mbox`, `${segments.slice(1).join("/")}.mbox`));
+  }
+
+  const seen = new Set<string>();
+  return candidates.filter((dir) => {
+    if (seen.has(dir)) {
+      return false;
+    }
+    seen.add(dir);
+    return existsSync(dir) && statSync(dir).isDirectory();
+  });
 }
 
 function safeReaddir(dir: string): string[] {

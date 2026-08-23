@@ -9,11 +9,36 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MCP_DEFAULT_LIMIT, MCP_MAX_LIMIT, createMailServer } from "../src/server.ts";
 import { openSession } from "../src/session.ts";
 import { createFixtureIndex, createFixtureStore } from "./fixture.ts";
 
 const fixture = createFixtureStore();
+
+type ToolResult = { isError?: boolean; content: { text: string }[] };
+
+/**
+ * Drives the server over a real transport rather than reaching into the SDK's
+ * private `_registeredTools`. That private path skipped zod entirely, so input
+ * validation and the error envelope were never exercised — and it breaks
+ * silently whenever the SDK renames an internal.
+ */
+async function connectClient() {
+  const server = createMailServer(() =>
+    openSession({ indexPath: fixture.indexPath, home: fixture.home }),
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "applemail-tests", version: "0.0.0" });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+  return {
+    client,
+    call: (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: args }) as Promise<ToolResult>,
+    close: () => client.close(),
+  };
+}
 
 after(() => {
   rmSync(fixture.home, { recursive: true, force: true });
@@ -38,29 +63,72 @@ describe("MCP server", () => {
     }
   });
 
-  it("caps MCP search results at 50", () => {
-    assert.equal(MCP_DEFAULT_LIMIT, 20);
-    assert.equal(MCP_MAX_LIMIT, 50);
+  it("rejects a limit above the cap at the protocol layer", async () => {
+    const { call, close } = await connectClient();
+    try {
+      // The old assertion compared the two constants to their own literals,
+      // which pinned nothing. This exercises the zod schema an MCP client
+      // actually hits. Validation failures come back as an error result, not a
+      // rejected promise.
+      const tooBig = await call("search_mail", { limit: MCP_MAX_LIMIT + 1 });
+      assert.equal(tooBig.isError, true);
+      assert.match(tooBig.content[0].text, /Too big|<=\s*50/i);
+
+      const tooSmall = await call("search_mail", { limit: 0 });
+      assert.equal(tooSmall.isError, true);
+      assert.match(tooSmall.content[0].text, /Too small|>=\s*1/i);
+
+      // ...and the boundary itself is accepted, so the rejection above is not
+      // just proving that every call fails.
+      const ok = await call("search_mail", { limit: MCP_MAX_LIMIT });
+      assert.equal(ok.isError, undefined);
+      assert.ok(JSON.parse(ok.content[0].text).count <= MCP_MAX_LIMIT);
+    } finally {
+      await close();
+    }
   });
 
-  it("search_mail and get_message return JSON via the tool handlers", async () => {
-    const server = createMailServer(() => openSession({ indexPath: fixture.indexPath, home: fixture.home }));
-    const registered = (server as unknown as {
-      _registeredTools: Record<string, { handler: (args: Record<string, unknown>, extra: never) => Promise<{ isError?: boolean; content: { text: string }[] }> }>;
-    })._registeredTools;
-    const result = await registered.search_mail.handler(
-      { from: "apple.com", subject: "Critical Alerts", limit: 5 },
-      {} as never,
-    );
-    assert.equal(result.isError, undefined);
-    const body = JSON.parse(result.content[0].text);
-    assert.equal(body.count, 1);
-    assert.equal(body.messages[0].subject, "Critical Alerts entitlement");
+  it("defaults to MCP_DEFAULT_LIMIT when no limit is given", async () => {
+    const { call, close } = await connectClient();
+    try {
+      const result = await call("search_mail", {});
+      assert.equal(JSON.parse(result.content[0].text).limit, MCP_DEFAULT_LIMIT);
+    } finally {
+      await close();
+    }
+  });
 
-    const got = await registered.get_message.handler({ id: 10 }, {} as never);
-    const message = JSON.parse(got.content[0].text);
-    assert.equal(message.bodyStatus, "full");
-    assert.match(message.body, /granted the Critical Alerts/);
+  it("returns failures as an error envelope, not a transport error", async () => {
+    const { call, close } = await connectClient();
+    try {
+      const result = await call("get_message", { id: 999999 });
+      assert.equal(result.isError, true);
+      assert.match(JSON.parse(result.content[0].text).error, /not found locally/i);
+    } finally {
+      await close();
+    }
+  });
+
+  it("search_mail and get_message return JSON over the protocol", async () => {
+    const { call, close } = await connectClient();
+    try {
+      const result = await call("search_mail", {
+        from: "apple.com",
+        subject: "Critical Alerts",
+        limit: 5,
+      });
+      assert.equal(result.isError, undefined);
+      const body = JSON.parse(result.content[0].text);
+      assert.equal(body.count, 1);
+      assert.equal(body.messages[0].subject, "Critical Alerts entitlement");
+
+      const got = await call("get_message", { id: 10 });
+      const message = JSON.parse(got.content[0].text);
+      assert.equal(message.bodyStatus, "full");
+      assert.match(message.body, /granted the Critical Alerts/);
+    } finally {
+      await close();
+    }
   });
 });
 
