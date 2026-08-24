@@ -62,6 +62,25 @@ done
 say() { printf '  %s\n' "$*"; }
 die() { printf 'deploy: %s\n' "$*" >&2; exit 1; }
 
+LOCK="$ROOT/.deploy.lock"
+
+# mkdir is atomic, so it doubles as the mutex. Every writer takes it —
+# --rollback moves `current` just as a deploy does, and the two racing would
+# leave the symlink pointed at a release the other is about to remove.
+acquire_lock() {
+  mkdir -p "$ROOT"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    die "another deploy is in progress. If none is, remove $LOCK"
+  fi
+  lock_held=1
+}
+
+release_lock() {
+  [ "${lock_held:-0}" -eq 1 ] && rmdir "$LOCK" 2>/dev/null
+  lock_held=0
+  return 0
+}
+
 # Point `current` at a release.
 #
 # `mv -h` is load-bearing: without it mv FOLLOWS the existing `current` symlink
@@ -122,11 +141,18 @@ case "$ACTION" in
     ;;
   rollback)
     [ -d "$RELEASES" ] || die "no releases to roll back to"
+    acquire_lock
+    trap 'release_lock' EXIT
     live="$(basename "$(readlink "$CURRENT" 2>/dev/null || echo '')")"
     [ -n "$live" ] || die "nothing is currently deployed"
-    # The release immediately before whatever `current` points at — not simply
-    # the second-newest, which walks forward again on a second rollback.
-    previous="$(ls -1 "$RELEASES" | sort | awk -v live="$live" '$0 == live { exit } { prev = $0 } END { print prev }')"
+    # A dangling `current` is not a position in the list. Without this check awk
+    # never matches, `prev` ends up as the newest release, and rollback silently
+    # flips FORWARD.
+    [ -d "$RELEASES/$live" ] || die "current points at a missing release ($live); redeploy rather than rolling back"
+    # Read the listing once and feed awk from a here-string: an early-exiting
+    # awk on the end of a pipe SIGPIPEs `sort`, which trips pipefail.
+    sorted="$(ls -1 "$RELEASES" | sort)"
+    previous="$(awk -v live="$live" '$0 == live { print prev; exit } { prev = $0 }' <<<"$sorted")"
     [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
@@ -140,6 +166,9 @@ esac
 git -C "$REPO" fetch -q origin || say "(could not reach origin; deploying from local refs)"
 sha="$(git -C "$REPO" rev-parse --short "$REF")" || die "unknown ref: $REF"
 
+acquire_lock
+trap 'release_lock' EXIT
+
 if live="$(deployed_sha)" && [ "$live" = "$sha" ]; then
   say "$sha is already deployed; nothing to do"
   exit 0
@@ -150,22 +179,31 @@ release="$RELEASES/$stamp-$sha"
 staging="$ROOT/.staging-$$"
 committed=0
 
-# mkdir is atomic, so it doubles as the lock. Two deploys at once would
-# otherwise interleave their staging moves and symlink flips.
-mkdir -p "$ROOT"
-LOCK="$ROOT/.deploy.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  die "another deploy is in progress. If none is, remove $LOCK"
-fi
+# P3: two deploys of the same sha inside one UTC second would collide, and
+# `mv staging release` would nest the staging tree inside the existing release.
+# The suffix joins with '.' rather than '-' so it sorts AFTER the un-suffixed
+# name: '-' is 0x2D and '.' is 0x2E, so "…Z-sha" < "…Z.2-sha". With a dash the
+# collision would sort as the OLDER release and quietly corrupt the ordering
+# that rollback and pruning depend on.
+suffix=1
+while [ -e "$release" ]; do
+  suffix=$((suffix + 1))
+  release="$RELEASES/$stamp.$suffix-$sha"
+done
 
 cleanup() {
   rm -rf "$staging" "$ROOT"/.smoke-$$.log "$ROOT"/.tests-$$.log "$ROOT/.current.$$.tmp"
   # A release only earns its place once `current` points at it. Anything that
   # fails between the move and the flip must not be left behind looking real.
+  # Never delete what `current` resolves to. A signal landing between a
+  # successful flip and `committed=1` would otherwise remove the live release
+  # and leave every new MCP launch pointed at nothing.
   if [ "$committed" -eq 0 ] && [ -n "${release:-}" ]; then
-    rm -rf "$release"
+    if [ "$(readlink "$CURRENT" 2>/dev/null || echo '')" != "$release" ]; then
+      rm -rf "$release"
+    fi
   fi
-  rmdir "$LOCK" 2>/dev/null || true
+  release_lock
   return 0
 }
 trap cleanup EXIT
@@ -231,14 +269,15 @@ committed=1
 say "current -> $(basename "$release")"
 
 # Keep a few releases so --rollback has somewhere to go.
-total="$(ls -1 "$RELEASES" | wc -l | tr -d ' ')"
+all_releases="$(ls -1 "$RELEASES" | sort)"
+total="$(printf '%s\n' "$all_releases" | grep -c . || true)"
 if [ "$total" -gt "$KEEP" ]; then
-  ls -1 "$RELEASES" | sort | head -n "$((total - KEEP))" | while read -r old; do
+  while read -r old; do
     [ -n "$old" ] || continue
     [ "$RELEASES/$old" = "$(readlink "$CURRENT")" ] && continue
     rm -rf "$RELEASES/$old"
     say "pruned $old"
-  done
+  done <<<"$(awk -v n="$((total - KEEP))" 'NR <= n' <<<"$all_releases")"
 fi
 
 printf '\ndeployed %s\n' "$sha"
