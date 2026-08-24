@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "applemail": {
+      "command": "node",
+      "args": ["src/server.ts"],
+      "cwd": "/Users/michelstorms/Source/AppleMailMCP"
+    }
+  }
+}
