@@ -71,9 +71,10 @@ die() { printf 'deploy: %s\n' "$*" >&2; exit 1; }
 # flip that never happened.
 flip() {
   target="$1"
-  ln -sfn "$target" "$ROOT/.current.tmp"
-  mv -hf "$ROOT/.current.tmp" "$CURRENT"
-  rm -f "$ROOT/.current.tmp"
+  tmp="$ROOT/.current.$$.tmp"
+  ln -sfn "$target" "$tmp"
+  mv -hf "$tmp" "$CURRENT"
+  rm -f "$tmp"
   now="$(readlink "$CURRENT" 2>/dev/null || echo '')"
   [ "$now" = "$target" ] || die "failed to point current at $target (it is $now)"
 }
@@ -121,10 +122,12 @@ case "$ACTION" in
     ;;
   rollback)
     [ -d "$RELEASES" ] || die "no releases to roll back to"
-    previous="$(ls -1 "$RELEASES" | sort | tail -2 | head -1)"
-    latest="$(basename "$(readlink "$CURRENT" 2>/dev/null || echo '')")"
-    [ -n "$previous" ] || die "nothing to roll back to"
-    [ "$previous" != "$latest" ] || die "only one release retained; nothing to roll back to"
+    live="$(basename "$(readlink "$CURRENT" 2>/dev/null || echo '')")"
+    [ -n "$live" ] || die "nothing is currently deployed"
+    # The release immediately before whatever `current` points at — not simply
+    # the second-newest, which walks forward again on a second rollback.
+    previous="$(ls -1 "$RELEASES" | sort | awk -v live="$live" '$0 == live { exit } { prev = $0 } END { print prev }')"
+    [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
     say "restart Claude Code, or run: pkill -f '$SERVER_REL'"
@@ -145,8 +148,26 @@ fi
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 release="$RELEASES/$stamp-$sha"
 staging="$ROOT/.staging-$$"
+committed=0
 
-cleanup() { rm -rf "$staging" "$ROOT"/.smoke-$$.log "$ROOT"/.tests-$$.log; }
+# mkdir is atomic, so it doubles as the lock. Two deploys at once would
+# otherwise interleave their staging moves and symlink flips.
+mkdir -p "$ROOT"
+LOCK="$ROOT/.deploy.lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  die "another deploy is in progress. If none is, remove $LOCK"
+fi
+
+cleanup() {
+  rm -rf "$staging" "$ROOT"/.smoke-$$.log "$ROOT"/.tests-$$.log "$ROOT/.current.$$.tmp"
+  # A release only earns its place once `current` points at it. Anything that
+  # fails between the move and the flip must not be left behind looking real.
+  if [ "$committed" -eq 0 ] && [ -n "${release:-}" ]; then
+    rm -rf "$release"
+  fi
+  rmdir "$LOCK" 2>/dev/null || true
+  return 0
+}
 trap cleanup EXIT
 
 mkdir -p "$RELEASES" "$staging"
@@ -203,9 +224,10 @@ await client.close();
 rm -f "$smoke_log"
 
 mv "$staging" "$release"
-trap - EXIT
+staging=""
 
 flip "$release"
+committed=1
 say "current -> $(basename "$release")"
 
 # Keep a few releases so --rollback has somewhere to go.
