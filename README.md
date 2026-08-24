@@ -2,9 +2,15 @@
 
 An MCP server giving Claude Code read — and eventually write — access to Apple Mail on macOS.
 
-Built in stages. **Stage 1 is a local read-only search over Mail's SQLite envelope index**, because that solves the immediate problem (*"did Apple ever reply about X?"*) in milliseconds with no daemon, no Mail.app dependency, and no write risk. Later stages add body retrieval, MCP packaging, and finally send/reply/organise via AppleScript.
+Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLite envelope index, body retrieval from `.emlx` on disk, and an MCP server over stdio. That solves the immediate problem (*"did Apple ever reply about X?"*) in milliseconds with no daemon, no Mail.app dependency, and no write risk. Stage 4 adds send/reply/organise via AppleScript, behind a flag that defaults off.
 
-The target is a full implementation. Stage 1 is the wedge, not the ceiling.
+The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
+
+## Requirements
+
+- **macOS** with Apple Mail configured
+- **Node `^24.12.0 || >=25.1.0`** — `node:sqlite`'s `setAuthorizer` landed in 24.10 and `enableDefensive` in 24.12/25.1, and both are load-bearing for the read-only guarantee. Nothing is compiled; TypeScript runs directly on Node's native type stripping.
+- **Full Disk Access** for whatever process spawns the server (see [Claude Code / MCP](#claude-code--mcp))
 
 ---
 
@@ -20,7 +26,7 @@ None of them have been audited here. This is a category where you hand a server 
 
 ## Verified groundwork
 
-Everything below was confirmed on this machine (macOS 26.6 / Darwin 25.6.0) on 2026-08-13, not assumed from documentation.
+Everything below was confirmed on this machine (macOS 26.6 / Darwin 25.6.0) on 2026-08-13, not assumed from documentation. The counts are a snapshot of that day and drift as mail arrives; the structural facts are what matter.
 
 ### The store
 
@@ -100,7 +106,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 ### Stage 1 — local index search (read-only)
 
 - [x] Locate the store; detect the `V*` version directory instead of hard-coding `V10`
-- [x] Open the index with `immutable=1`
+- [x] Clone the live index to a temp snapshot; SQLite never opens `~/Library/Mail`
 - [x] `search` — filter by sender, recipient, subject substring, date range, mailbox, read/flagged, `deleted = 0` by default
 - [x] `list-mailboxes`, `list-accounts` (parse account UUIDs out of `mailboxes.url`)
 - [x] Return structured rows: id, date, from, to, subject, mailbox, has-attachments, body-availability
@@ -111,7 +117,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 - [x] Implement the ROWID → path derivation above, with the `.partial` fallback
 - [x] Parse `.emlx`: strip the length prefix, MIME-parse, prefer `text/plain`, fall back to HTML→text
-- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate
+- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate a body that resolved (a *malformed* body still throws; see Known limitations)
 - [x] Handle multipart, quoted-printable, base64, non-UTF-8 charsets
 - [x] List attachment names/sizes without extracting by default
 - [x] Thread reconstruction via `conversation_id`
@@ -122,7 +128,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 - [x] Tools: `search_mail`, `get_message`, `get_thread`, `list_mailboxes`, `list_accounts`
 - [x] Every tool read-only; no write verbs exist in this stage
 - [x] Token discipline — cap result counts, truncate bodies with an explicit continuation, never return a whole mailbox
-- [x] Register in `~/.claude/settings.json`; document the Full Disk Access requirement
+- [x] Register with `claude mcp add`; document the Full Disk Access requirement
 - [x] Graceful failure when the index is missing, locked, or a schema version we don't know
 
 ### Stage 4 — write operations (gated)
@@ -137,8 +143,9 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ### Stage 5 — hardening
 
-- [ ] Schema-version detection with a clear error on unknown `V*` (Apple has bumped this before and will again)
-- [ ] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
+- [x] Schema-version detection — errors on an unknown `properties.version`, refusing to guess column meanings
+- [ ] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` row (Apple has bumped this before and will again)
+- [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [ ] Benchmarks: index search vs. the AppleScript equivalent
 - [ ] Optional Spotlight (`mdfind`) backend for full-text, which the index doesn't cover
 - [ ] Packaging + install docs
@@ -149,7 +156,11 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 **Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off.
 
-**Never write to the envelope index.** `immutable=1`, always. Mail.app owns that file; a stray write corrupts the user's mail database. If locking ever becomes a problem, copy the file — don't drop the flag.
+**SQLite never opens the live envelope index.** Mail.app owns that file and writes to it continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
+
+**A snapshot must be consistent or refused.** The database and its `-wal` are cloned as two operations, so a checkpoint in between can pair an old main image with a WAL describing pages it has never seen — which replays into structurally valid B-trees and would return silently wrong rows. The clone is bracketed by a fingerprint (size, mtime, ctime, inode of index/`-wal`/`-shm`) and retried if anything moved. `PRAGMA quick_check` is deliberately *not* used: it costs 374ms on a 52MB store with a fresh session per tool call, and it passes on exactly the corruption that matters.
+
+**Reads stay inside the Mail store.** Mailbox paths come from `mailboxes.url` and are decoded, so `..` and symlinks are both reachable. Every candidate directory and every `.emlx` is resolved with `realpath` and confirmed to live under the account directory by **device and inode** — not by comparing path strings, which is wrong on case-insensitive and case-sensitive volumes in opposite directions.
 
 **The local store is not the whole mailbox.** It contains what's synced to this Mac. A zero-result search means "not found locally," and the tool must say so in those words — an over-confident "no such email" is exactly the failure that motivated this project.
 
@@ -168,31 +179,82 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ## CLI
 
-```
+```sh
 node src/cli.ts search --from apple.com --subject entitlement
-node src/cli.ts get --id 118989
-node src/cli.ts thread --id 118989
+node src/cli.ts search --mailbox "Deleted Messages" --after 20260801 --limit 5
+node src/cli.ts get --id 121906
+node src/cli.ts thread --id 121906
+node src/cli.ts list-mailboxes
 node src/cli.ts list-accounts
-node src/cli.ts mcp
+node src/cli.ts mcp          # stdio MCP server
 ```
 
-`--index` points at a fixture. Without it the live store is APFS-cloned first; SQLite never opens `~/Library/Mail`.
+`--index` points at a fixture. Without it the live store is copied to a temp snapshot first; SQLite never opens `~/Library/Mail`.
+
+Dates accept **ISO-8601** (`2026-08-01`) or an **all-digit value**, with one carve-out: a value of *exactly eight* digits is read as `YYYYMMDD`, not as an epoch. Any other all-digit value is an epoch — in seconds, or in milliseconds if it exceeds `1e12`.
+
+The carve-out exists because the epochs that collide with that shape all fall in 1970–73, whereas a compact date silently read as 1970 matches every message in the store. Pass a 9+ digit epoch or ISO-8601 if you genuinely need that window.
 
 ## Claude Code / MCP
 
-Project registration lives in `.mcp.json`. Claude Code also reads `mcpServers` from `~/.claude.json`. Add:
-
-```json
-"applemail": {
-  "command": "node",
-  "args": ["/Users/michelstorms/Source/AppleMailMCP/src/server.ts"]
-}
+```sh
+claude mcp add applemail -s user -- node ~/Source/AppleMailMCP/src/server.ts
 ```
 
-**Full Disk Access is required.** The envelope index and `.emlx` files live under `~/Library/Mail`. Grant FDA to the terminal, Node, or the Claude/Grok host process (System Settings → Privacy & Security → Full Disk Access). Without it, open fails with a permission error rather than an empty mailbox.
+`-s user` makes it available in every project. The repo also ships a `.mcp.json`, so running `claude` from inside this directory offers it as a project server with no registration at all. Verify with `claude mcp get applemail`.
 
-Tools are read-only. There are no send/reply/flag/move verbs in this stage.
+**Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
+
+### Tools
+
+All read-only. No send, reply, flag, move or draft verb exists in this stage.
+
+| Tool | Arguments |
+|---|---|
+| `search_mail` | `from`, `to`, `subject`, `mailbox`, `after`, `before`, `unread`, `flagged`, `includeDeleted`, `limit` (default 20, cap 50) |
+| `get_message` | `id`, `offset`, `maxChars` — body is sliced, with `nextOffset` for continuation |
+| `get_thread` | `id`, `limit` — reconstructed via `conversation_id` |
+| `list_mailboxes` | — |
+| `list_accounts` | — |
+
+A zero-result search returns `"note": "…not found locally"`. That wording is deliberate and load-bearing: the local store holds only what is synced to this Mac, and an over-confident "no such email" is the failure that motivated the project.
+
+Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC and NFD, so `mailbox: "Deleted Messages"` finds `imap://…/Deleted%20Messages` and `"Envoyés"` matches whichever normalisation Mail stored.
+
+## Safety guarantees
+
+Writes are blocked by four layers. They are not equivalent, and the distinction matters:
+
+1. **The live index is cloned**; SQLite is never pointed at `~/Library/Mail`. This protects the user's mail store specifically — it does not stop SQLite writing to the private snapshot.
+2. `mode=ro` in the connection URI
+3. `readOnly: true` on the `DatabaseSync` handle
+4. A SQLite authorizer allowing only `SELECT`, `READ`, `FUNCTION` and `RECURSIVE`, plus a wrapper that rejects any statement not starting with `SELECT`
+
+Layers 2–4 are what make the connection itself read-only; layer 1 is what makes a mistake in 2–4 unable to reach real mail.
+
+Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns are escaped with an explicit `ESCAPE` clause. No tool accepts a filesystem path or SQL text.
+
+Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window.
+
+## Known limitations
+
+- **TOCTOU.** Containment is checked before the read, and a path could be swapped in between. Node exposes no portable `openat`/`O_NOFOLLOW`. Reachable only by someone who can already write to `~/Library/Mail`, at which point they have better options.
+- **8-digit unix epochs** (26 Apr 1970 – 3 Mar 1973) are read as `YYYYMMDD`. Use a 9+ digit epoch or ISO-8601 for those.
+- **`get_message` fails rather than degrading** when a body is malformed, instead of returning metadata with `bodyStatus: "unavailable"`.
+- **Whole-message buffering.** Reporting attachment names and sizes parses the entire message, so a multi-MB attachment costs a proportional memory spike.
+- **Exchange is untested.** `ews_folders` is empty on the development machine, so EWS paths are out of scope.
+- **`--subject "-urgent"`** and negative epochs cannot be passed: the flag parser rejects any value beginning with `-`.
+
+## Development
+
+```sh
+npm test        # 51 tests, synthetic fixtures only — never touches ~/Library/Mail
+```
+
+Tests build a synthetic index and `.emlx` tree. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-Stages 0–3 implemented. Live envelope index is never opened by SQLite — it is cloned to a temp snapshot first. Tests use a synthetic fixture + `.emlx` tree and do not touch `~/Library/Mail`.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. 51 tests passing.
+
+Stage 4 (write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
