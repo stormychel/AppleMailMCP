@@ -117,7 +117,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 - [x] Implement the ROWID → path derivation above, with the `.partial` fallback
 - [x] Parse `.emlx`: strip the length prefix, MIME-parse, prefer `text/plain`, fall back to HTML→text
-- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate
+- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate a body that resolved (a *malformed* body still throws; see Known limitations)
 - [x] Handle multipart, quoted-printable, base64, non-UTF-8 charsets
 - [x] List attachment names/sizes without extracting by default
 - [x] Thread reconstruction via `conversation_id`
@@ -143,7 +143,8 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ### Stage 5 — hardening
 
-- [x] Schema-version detection with a clear error on unknown `V*` (Apple has bumped this before and will again)
+- [x] Schema-version detection — errors on an unknown `properties.version`, refusing to guess column meanings
+- [ ] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` row (Apple has bumped this before and will again)
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [ ] Benchmarks: index search vs. the AppleScript equivalent
 - [ ] Optional Spotlight (`mdfind`) backend for full-text, which the index doesn't cover
@@ -155,7 +156,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 **Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off.
 
-**SQLite never opens the live envelope index.** Mail.app owns that file and writes to it continuously. The index is APFS-cloned to a private temp snapshot first, and SQLite only ever opens the clone. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
+**SQLite never opens the live envelope index.** Mail.app owns that file and writes to it continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
 
 **A snapshot must be consistent or refused.** The database and its `-wal` are cloned as two operations, so a checkpoint in between can pair an old main image with a WAL describing pages it has never seen — which replays into structurally valid B-trees and would return silently wrong rows. The clone is bracketed by a fingerprint (size, mtime, ctime, inode of index/`-wal`/`-shm`) and retried if anything moved. `PRAGMA quick_check` is deliberately *not* used: it costs 374ms on a 52MB store with a fresh session per tool call, and it passes on exactly the corruption that matters.
 
@@ -188,9 +189,11 @@ node src/cli.ts list-accounts
 node src/cli.ts mcp          # stdio MCP server
 ```
 
-`--index` points at a fixture. Without it the live store is cloned first; SQLite never opens `~/Library/Mail`.
+`--index` points at a fixture. Without it the live store is copied to a temp snapshot first; SQLite never opens `~/Library/Mail`.
 
-Dates accept **ISO-8601** (`2026-08-01`), **`YYYYMMDD`** (`20260801`), or a **unix epoch of 9+ digits**. An 8-digit value is read as a compact date, not an epoch — the epochs that shape collides with are all in 1970–73, and a compact date silently interpreted as 1970 matches every message in the store.
+Dates accept **ISO-8601** (`2026-08-01`) or an **all-digit value**, with one carve-out: a value of *exactly eight* digits is read as `YYYYMMDD`, not as an epoch. Any other all-digit value is an epoch — in seconds, or in milliseconds if it exceeds `1e12`.
+
+The carve-out exists because the epochs that collide with that shape all fall in 1970–73, whereas a compact date silently read as 1970 matches every message in the store. Pass a 9+ digit epoch or ISO-8601 if you genuinely need that window.
 
 ## Claude Code / MCP
 
@@ -220,12 +223,14 @@ Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC
 
 ## Safety guarantees
 
-Writes are blocked by four independent layers, each of which alone would be sufficient:
+Writes are blocked by four layers. They are not equivalent, and the distinction matters:
 
-1. The live index is cloned; SQLite is never pointed at `~/Library/Mail`
+1. **The live index is cloned**; SQLite is never pointed at `~/Library/Mail`. This protects the user's mail store specifically — it does not stop SQLite writing to the private snapshot.
 2. `mode=ro` in the connection URI
 3. `readOnly: true` on the `DatabaseSync` handle
 4. A SQLite authorizer allowing only `SELECT`, `READ`, `FUNCTION` and `RECURSIVE`, plus a wrapper that rejects any statement not starting with `SELECT`
+
+Layers 2–4 are what make the connection itself read-only; layer 1 is what makes a mistake in 2–4 unable to reach real mail.
 
 Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns are escaped with an explicit `ESCAPE` clause. No tool accepts a filesystem path or SQL text.
 
