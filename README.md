@@ -195,13 +195,33 @@ Dates accept **ISO-8601** (`2026-08-01`) or an **all-digit value**, with one car
 
 The carve-out exists because the epochs that collide with that shape all fall in 1970–73, whereas a compact date silently read as 1970 matches every message in the store. Pass a 9+ digit epoch or ISO-8601 if you genuinely need that window.
 
+## Deploying
+
+Point Claude at a deployed copy, not at this working tree. Running from source means a `git checkout`, a stash, or a half-finished edit silently changes what every Claude session on the machine executes — and the server is registered at user scope, so that is every project.
+
+```sh
+scripts/deploy.sh              # publish origin/main
+scripts/deploy.sh --status     # what is live, and whether it is behind
+scripts/deploy.sh --rollback   # back to the previous release
+scripts/deploy.sh --list
+scripts/deploy.sh <git-ref>    # publish a specific revision
+```
+
+A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against the staged server — asserting the five expected tools are present and that no write verb has appeared — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
+
+Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and are immutable; `current` is a symlink. Five are kept so `--rollback` has somewhere to go. Override with `APPLEMAIL_DEPLOY_ROOT` and `APPLEMAIL_KEEP_RELEASES`.
+
 ## Claude Code / MCP
 
 ```sh
-claude mcp add applemail -s user -- node ~/Source/AppleMailMCP/src/server.ts
+claude mcp add applemail -s user -- node ~/.local/share/applemail/current/src/server.ts
 ```
 
-`-s user` makes it available in every project. The repo also ships a `.mcp.json`, so running `claude` from inside this directory offers it as a project server with no registration at all. Verify with `claude mcp get applemail`.
+`-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
+
+**Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f src/server.ts` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.
+
+For development, point a project-scoped registration at the working tree instead — the repo ships a `.mcp.json` for exactly that, so running `claude` from inside this directory uses live source while the user-scoped registration stays on the deployed copy.
 
 **Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
 
