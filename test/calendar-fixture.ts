@@ -31,6 +31,7 @@ export const EVENT_IDS = {
   ancientDinner: 4,
   hidden: 5,
   reminder: 6,
+  conference: 7,
 } as const;
 
 /**
@@ -223,6 +224,14 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
     0, 0, 0, 0, "UID-REMINDER", 1, null, null,
   );
 
+  // Spans three days, so the cache holds one row per day for it.
+  item.run(
+    EVENT_IDS.conference, "Conference", null, null,
+    apple("2026-09-20T08:00:00Z"), "Europe/Brussels", apple("2026-09-22T17:00:00Z"), "Europe/Brussels",
+    0, 1, null, 1, null, null, null,
+    0, 0, 0, 0, "UID-CONFERENCE", 2, null, null,
+  );
+
   const identity = db.prepare(`INSERT INTO Identity (rowid, display_name, address) VALUES (?, ?, ?)`);
   identity.run(1, "Ada Lovelace", "ada@example.com");
   identity.run(2, "Grace Hopper", "grace@example.com");
@@ -250,16 +259,30 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
     INSERT INTO OccurrenceCache (day, event_id, calendar_id, store_id, occurrence_date, occurrence_start_date, occurrence_end_date)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
+  // Matches how Calendar really fills this table: occurrence_date carries the
+  // start and occurrence_start_date is NULL — true for 3,727 of 4,108 rows on
+  // the store checked. Populating occurrence_start_date on every row would
+  // make a query that reads only that column look correct here while dropping
+  // 90% of the real cache.
+  //
   // The cache holds non-recurring events too, which is what makes deduplication
   // against the direct query necessary.
   occurrence.run(
-    apple("2026-09-02T00:00:00Z"), EVENT_IDS.standup, 1, 1, null,
-    apple("2026-09-01T09:00:00Z"), apple("2026-09-01T09:30:00Z"),
+    apple("2026-09-01T00:00:00Z"), EVENT_IDS.standup, 1, 1,
+    apple("2026-09-01T09:00:00Z"), null, apple("2026-09-01T09:30:00Z"),
   );
   for (const day of ["2026-09-02", "2026-09-09", "2026-09-16"]) {
     occurrence.run(
-      apple(`${day}T00:00:00Z`), EVENT_IDS.weeklySync, 1, 1, null,
-      apple(`${day}T13:00:00Z`), apple(`${day}T14:00:00Z`),
+      apple(`${day}T00:00:00Z`), EVENT_IDS.weeklySync, 1, 1,
+      apple(`${day}T13:00:00Z`), null, apple(`${day}T14:00:00Z`),
+    );
+  }
+  // A multi-day event: one row per day, each naming that day in
+  // occurrence_date and the event's true start in occurrence_start_date.
+  for (const day of ["2026-09-20", "2026-09-21", "2026-09-22"]) {
+    occurrence.run(
+      apple(`${day}T00:00:00Z`), EVENT_IDS.conference, 1, 1,
+      apple(`${day}T00:00:00Z`), apple("2026-09-20T08:00:00Z"), apple("2026-09-22T17:00:00Z"),
     );
   }
 

@@ -79,27 +79,62 @@ export type LocalParts = {
  * carrying `Z` or an explicit offset is converted into local components, so
  * both spellings land on the same instant.
  */
+const LOCAL_SPEC = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?$/;
+
 export function parseLocalDateTime(value: string): LocalParts {
   const trimmed = value.trim();
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
-  const parsed = dateOnly ? new Date(`${trimmed}T00:00:00`) : new Date(trimmed);
+  const local = LOCAL_SPEC.exec(trimmed);
+  const parsed = local && !local[4] ? new Date(`${trimmed}T00:00:00`) : new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
     throw new Error(
       `Invalid date-time: ${value} (use 2026-09-01T14:00 for local time, or 2026-09-01T12:00Z)`,
     );
   }
-  return {
+
+  const parts: LocalParts = {
     year: parsed.getFullYear(),
     month: parsed.getMonth() + 1,
     day: parsed.getDate(),
     hours: parsed.getHours(),
     minutes: parsed.getMinutes(),
   };
+
+  // A value carrying Z or an offset names an instant, and its local components
+  // are legitimately different from the digits typed. Only a bare wall-clock
+  // spelling can be checked against itself — and it has to be, because `new
+  // Date` silently rolls both impossible dates and nonexistent local times
+  // forward: 2026-02-29T12:00 becomes 1 March, and 2026-03-29T02:30 in Brussels
+  // becomes 03:30. Creating a different event from the one asked for is exactly
+  // the confident-wrong-answer failure this project refuses to make.
+  if (local) {
+    const typed = {
+      year: Number(local[1]),
+      month: Number(local[2]),
+      day: Number(local[3]),
+      hours: Number(local[4] ?? "0"),
+      minutes: Number(local[5] ?? "0"),
+    };
+    if (typed.year !== parts.year || typed.month !== parts.month || typed.day !== parts.day) {
+      throw new Error(`Invalid date: ${value} (no such day)`);
+    }
+    if (typed.hours !== parts.hours || typed.minutes !== parts.minutes) {
+      throw new Error(
+        `${value} does not exist in this Mac's timezone — the clocks skip over it. Pick a time outside the daylight-saving gap.`,
+      );
+    }
+  }
+
+  return parts;
 }
 
+/**
+ * Fixed width, year included: the AppleScript reads the components back out by
+ * character position (`text 1 thru 4`), and comparing two of these strings is
+ * only chronological while every field is padded.
+ */
 export function formatLocalParts(parts: LocalParts): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hours)}:${pad(parts.minutes)}`;
+  const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+  return `${pad(parts.year, 4)}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hours)}:${pad(parts.minutes)}`;
 }
 
 export const LOCAL_ONLY_NOTE =

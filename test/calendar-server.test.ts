@@ -90,6 +90,32 @@ describe("calendar MCP server", () => {
     }
   });
 
+  /**
+   * The tests above hand `enableWrite` in explicitly, which cannot catch the
+   * production path flipping. This one exercises what the deployed server
+   * actually does: no option at all, gate read from the environment.
+   */
+  it("omits create_event on the production default with the variable unset", async () => {
+    const previous = process.env.APPLECAL_ENABLE_WRITE;
+    delete process.env.APPLECAL_ENABLE_WRITE;
+    try {
+      const server = createCalendarServer(() => openCalendarSession({ dbPath: fixture.dbPath }));
+      const registered = (server as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+      assert.deepEqual(Object.keys(registered).sort(), ["get_event", "list_calendars", "search_events"]);
+
+      process.env.APPLECAL_ENABLE_WRITE = "1";
+      const gated = createCalendarServer(() => openCalendarSession({ dbPath: fixture.dbPath }));
+      const gatedTools = (gated as unknown as { _registeredTools: Record<string, unknown> })._registeredTools;
+      assert.equal(Object.keys(gatedTools).includes("create_event"), true);
+    } finally {
+      if (previous === undefined) {
+        delete process.env.APPLECAL_ENABLE_WRITE;
+      } else {
+        process.env.APPLECAL_ENABLE_WRITE = previous;
+      }
+    }
+  });
+
   it("defaults the gate off, whatever the environment happens to hold", () => {
     assert.equal(writeEnabled({}), false);
     assert.equal(writeEnabled({ APPLECAL_ENABLE_WRITE: "yes" }), false);
@@ -188,6 +214,47 @@ describe("create_event", () => {
     // osascript received.
     assert.equal(args.slice(1, 3).join("\n"), title);
     assert.equal(args.at(-1), "15");
+  });
+
+  it("refuses a date that does not exist rather than rolling it forward", () => {
+    assert.throws(
+      () => createEvent({ calendar: "Personal", title: "x", start: "2026-02-29T12:00" }, { dryRun: true }),
+      /no such day/,
+    );
+  });
+
+  it("refuses a local time the clocks skip over", () => {
+    // Only meaningful where the machine observes a spring-forward gap; where it
+    // does not, the time is real and creating it is correct.
+    const gap = new Date("2026-03-29T02:30");
+    if (gap.getHours() === 2) {
+      return;
+    }
+    assert.throws(
+      () => createEvent({ calendar: "Personal", title: "x", start: "2026-03-29T02:30" }, { dryRun: true }),
+      /does not exist in this Mac's timezone/,
+    );
+  });
+
+  it("keeps a UTC start meaning the same instant", () => {
+    const utc = createEvent(
+      { calendar: "Personal", title: "x", start: "2026-09-01T12:00Z" },
+      { dryRun: true },
+    );
+    const local = new Date("2026-09-01T12:00Z");
+    const pad = (n: number) => String(n).padStart(2, "0");
+    assert.equal(utc.start, `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())}T${pad(local.getHours())}:${pad(local.getMinutes())}`);
+  });
+
+  it("refuses an alarm that would fire after the event", () => {
+    assert.throws(
+      () =>
+        createEvent(
+          { calendar: "Personal", title: "x", start: "2026-09-01T18:00", alarmMinutesBefore: -15 },
+          { dryRun: true },
+        ),
+      /alarmMinutesBefore must be between 0 and 40320/,
+    );
   });
 
   it("refuses an end before the start", () => {

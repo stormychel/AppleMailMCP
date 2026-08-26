@@ -180,7 +180,7 @@ Join keys, each verified by row count rather than assumed: `Participant.owner_id
 
 ### Repeating events, and what the cache does not cover
 
-Occurrences come from `OccurrenceCache`, which Calendar maintains only between `OccurrenceCacheStart` and `OccurrenceCacheEnd` — about two years either side of today on the store checked. Outside that window the cache is empty.
+Occurrences come from `OccurrenceCache`, whose start column is `occurrence_date` — `occurrence_start_date` is filled in only when the two differ, which on the store checked is 381 rows out of 4,108 (a multi-day event has one row per day, each naming that day and the event's true start). Calendar maintains the cache only between `OccurrenceCacheStart` and `OccurrenceCacheEnd` — about two years either side of today on the store checked. Outside that window the cache is empty.
 
 Non-repeating events outside the window are still found, straight from `CalendarItem`. Repeating ones are **not** expanded there, and the result says so in `notes` rather than returning an empty list. Reporting a weekly meeting once, on the day it started in 2019, would be worse than admitting the range is not covered — this is the same rule as mail's "not found locally".
 
@@ -344,13 +344,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 86 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
+npm test        # 93 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 86 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 93 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

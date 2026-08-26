@@ -200,29 +200,47 @@ function coverageNotes(
   return notes;
 }
 
+/**
+ * `occurrence_start_date` is NULL for 3,727 of the 4,108 cache rows on the
+ * store checked, and reading it as the occurrence start drops 90% of the cache
+ * on the floor — silently, because a comparison against NULL is not an error.
+ *
+ * What the columns actually mean, verified against real rows rather than
+ * assumed: `occurrence_date` is the occurrence's start, and it matches the
+ * master's `start_date` exactly for a single-day non-repeating event.
+ * `occurrence_start_date` is only filled in when the two differ — a multi-day
+ * event has one cache row per day, each carrying that day in
+ * `occurrence_date` and the event's true start in `occurrence_start_date`
+ * (379 of the 381 filled-in rows span more than a day). So the start is the
+ * first non-null of the two, which also collapses a multi-day event's per-day
+ * rows onto one occurrence once they are deduplicated.
+ */
+const OCCURRENCE_START = "IFNULL(oc.occurrence_start_date, oc.occurrence_date)";
+const OCCURRENCE_END = `IFNULL(oc.occurrence_end_date, ${OCCURRENCE_START})`;
+
 function occurrenceSql(query: EventQuery, limit: number): [string, unknown[]] {
   const { where, params } = commonFilters(query);
   if (query.to !== undefined) {
-    where.push("oc.occurrence_start_date <= ?");
+    where.push(`${OCCURRENCE_START} <= ?`);
     params.push(query.to);
   }
   if (query.from !== undefined) {
-    where.push("oc.occurrence_end_date >= ?");
+    where.push(`${OCCURRENCE_END} >= ?`);
     params.push(query.from);
   }
   params.push(limit);
   return [
     `
     SELECT ${EVENT_COLUMNS},
-      oc.occurrence_start_date AS start_date,
-      oc.occurrence_end_date AS end_date,
+      ${OCCURRENCE_START} AS start_date,
+      ${OCCURRENCE_END} AS end_date,
       1 AS from_cache
     FROM OccurrenceCache oc
     JOIN CalendarItem ci ON ci.ROWID = oc.event_id
     LEFT JOIN Calendar cal ON cal.ROWID = ci.calendar_id
     LEFT JOIN Location loc ON loc.ROWID = ci.location_id
     WHERE ${where.join(" AND ")}
-    ORDER BY oc.occurrence_start_date
+    ORDER BY ${OCCURRENCE_START}
     LIMIT ?
   `,
     params,

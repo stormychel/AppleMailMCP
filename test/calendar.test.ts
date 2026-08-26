@@ -93,6 +93,24 @@ describe("searchEvents", () => {
     assert.equal(weekly.every((e) => e.recurring && e.occurrence), true);
   });
 
+  it("reads the occurrence start from occurrence_date when the cache leaves it null", () => {
+    // Calendar fills occurrence_start_date only when it differs from
+    // occurrence_date. Reading only that column drops 90% of the real cache,
+    // silently, because comparing against NULL is not an error.
+    const result = withIndex((index) => searchEvents(index, SEPTEMBER));
+    const weekly = result.events.filter((e) => e.id === EVENT_IDS.weeklySync);
+    assert.equal(weekly.length, 3);
+    assert.equal(weekly.every((e) => e.start !== null), true);
+  });
+
+  it("collapses a multi-day event's per-day cache rows into one occurrence", () => {
+    const result = withIndex((index) => searchEvents(index, SEPTEMBER));
+    const conference = result.events.filter((e) => e.id === EVENT_IDS.conference);
+    assert.equal(conference.length, 1);
+    assert.equal(conference[0].start, "2026-09-20T08:00:00.000Z");
+    assert.equal(conference[0].end, "2026-09-22T17:00:00.000Z");
+  });
+
   it("does not return an event twice when it is in both the cache and the item table", () => {
     const result = withIndex((index) => searchEvents(index, SEPTEMBER));
     assert.equal(result.events.filter((e) => e.id === EVENT_IDS.standup).length, 1);

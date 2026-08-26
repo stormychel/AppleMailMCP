@@ -11,6 +11,9 @@ import type { NewEvent } from "./types.ts";
 
 export const WRITE_ENV = "APPLECAL_ENABLE_WRITE";
 
+/** Four weeks, matching the MCP schema's bound. */
+export const MAX_ALARM_MINUTES = 40_320;
+
 /**
  * Off unless explicitly set, and checked at registration time so the write tool
  * does not merely refuse — it does not exist. Mail's Stage 4 switch (#23) should
@@ -57,6 +60,18 @@ export function createEvent(
   }
   if (!event.calendar?.trim()) {
     throw new Error("calendar is required — run list_calendars to see the exact titles");
+  }
+
+  // The MCP schema bounds this, but the CLI and any direct caller do not. A
+  // negative value is the one that actually misfires: AppleScript negates it,
+  // so -15 would set an alarm 15 minutes *after* the event.
+  if (event.alarmMinutesBefore !== undefined) {
+    const minutes = event.alarmMinutesBefore;
+    if (!Number.isFinite(minutes) || minutes < 0 || minutes > MAX_ALARM_MINUTES) {
+      throw new Error(
+        `alarmMinutesBefore must be between 0 and ${MAX_ALARM_MINUTES} minutes (got ${minutes})`,
+      );
+    }
   }
 
   const start = parseLocalDateTime(event.start);
