@@ -135,7 +135,10 @@ function resolveEnd(event: NewEvent, start: LocalParts, allDay: boolean): LocalP
     // single day, so the default is the same day rather than the next one.
     return start;
   }
-  const asDate = new Date(start.year, start.month - 1, start.day, start.hours, start.minutes);
+  // localPartsToDate, not `new Date(year, …)`: the latter reads a year below
+  // 100 as nineteen-hundred-and-that, so an event in year 1 would default to an
+  // end in 1901.
+  const asDate = localPartsToDate(start);
   asDate.setHours(asDate.getHours() + 1);
   return {
     year: asDate.getFullYear(),

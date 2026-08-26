@@ -267,6 +267,39 @@ describe("create_event", () => {
     }
   });
 
+  it("refuses an impossible date even when it names an instant", () => {
+    // The offset form skips the round-trip check, so the digits themselves have
+    // to be checked: `new Date("2026-02-29T12:00Z")` answers 1 March.
+    for (const start of ["2026-02-29T12:00Z", "2026-13-01T10:00Z", "2026-09-31T10:00+02:00"]) {
+      assert.throws(
+        () => createEvent({ calendar: "Personal", title: "x", start }, { dryRun: true }),
+        /no such day/,
+        start,
+      );
+    }
+  });
+
+  it("refuses seconds rather than silently creating a different time", () => {
+    assert.throws(
+      () => createEvent({ calendar: "Personal", title: "x", start: "2026-09-01T10:00:59Z" }, { dryRun: true }),
+      /not on the minute/,
+    );
+    // A literal :00 is the same instant, so it stays valid.
+    assert.equal(
+      createEvent({ calendar: "Personal", title: "x", start: "2026-09-01T10:00:00Z" }, { dryRun: true }).dryRun,
+      true,
+    );
+  });
+
+  it("does not read a year below 100 as nineteen-hundred", () => {
+    const result = createEvent(
+      { calendar: "Personal", title: "x", start: "0001-01-01T10:00" },
+      { dryRun: true },
+    );
+    assert.equal(result.start, "0001-01-01T10:00");
+    assert.equal(result.end, "0001-01-01T11:00");
+  });
+
   it("refuses an hour the clocks repeat, which cannot be said unambiguously", () => {
     const overlap = new Date("2026-10-25T02:30");
     const anHourLater = new Date(overlap.getTime() + 3_600_000);

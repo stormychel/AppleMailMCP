@@ -80,11 +80,13 @@ export type LocalParts = {
  * both spellings land on the same instant.
  */
 /** Bare wall-clock: 2026-09-01, 2026-09-01T14:00, optionally with seconds. */
-const LOCAL_SPEC = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2})?)?$/;
+const LOCAL_SPEC = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?)?$/;
 
 /** The same, carrying Z or an explicit offset, so it names an instant. */
 const ABSOLUTE_SPEC =
-  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 /**
  * A datetime with no offset means local wall-clock time — that is what a
@@ -101,37 +103,39 @@ const ABSOLUTE_SPEC =
 export function parseLocalDateTime(value: string): LocalParts {
   const trimmed = value.trim();
   const local = LOCAL_SPEC.exec(trimmed);
+  const absolute = local ? null : ABSOLUTE_SPEC.exec(trimmed);
+  const matched = local ?? absolute;
 
-  if (!local && !ABSOLUTE_SPEC.test(trimmed)) {
+  if (!matched) {
     throw new Error(
       `Invalid date-time: ${value} (use 2026-09-01T14:00 for local time, or 2026-09-01T12:00Z)`,
     );
   }
 
+  const typed = {
+    year: Number(matched[1]),
+    month: Number(matched[2]),
+    day: Number(matched[3]),
+    hours: Number(matched[4] ?? "0"),
+    minutes: Number(matched[5] ?? "0"),
+  };
+  // Checked on the digits themselves, before any Date is built. An offset moves
+  // the components, so comparing the result against what was typed only works
+  // for the bare form — but 31 February is not a date in any timezone, and
+  // `new Date("2026-02-29T12:00Z")` silently answers 1 March.
+  assertRealDate(typed, value);
+  assertOnTheMinute(matched[6], matched[7], value);
+
   let parts: LocalParts;
   if (local) {
-    const typed = {
-      year: Number(local[1]),
-      month: Number(local[2]),
-      day: Number(local[3]),
-      hours: Number(local[4] ?? "0"),
-      minutes: Number(local[5] ?? "0"),
-    };
-    const built = new Date(typed.year, typed.month - 1, typed.day, typed.hours, typed.minutes);
-    // Two-digit years: `new Date(26, ...)` means 1926. Not reachable through
-    // LOCAL_SPEC, which demands four digits, but setFullYear costs nothing.
-    built.setFullYear(typed.year);
+    const built = localPartsToDate(typed);
     if (Number.isNaN(built.getTime())) {
       throw new Error(`Invalid date: ${value}`);
     }
     parts = partsOf(built);
-    // `Date` rolls both impossible dates and nonexistent local times forward:
-    // 2026-02-29T12:00 becomes 1 March, and 2026-03-29T02:30 in Brussels
-    // becomes 03:30. Creating a different event from the one asked for is
-    // exactly the confident-wrong-answer failure this project refuses to make.
-    if (typed.year !== parts.year || typed.month !== parts.month || typed.day !== parts.day) {
-      throw new Error(`Invalid date: ${value} (no such day)`);
-    }
+    // `Date` rolls a nonexistent local time forward: 2026-03-29T02:30 in
+    // Brussels becomes 03:30. Creating a different event from the one asked for
+    // is exactly the confident-wrong-answer failure this project refuses.
     if (typed.hours !== parts.hours || typed.minutes !== parts.minutes) {
       throw new Error(
         `${value} does not exist in this Mac's timezone — the clocks skip over it. Pick a time outside the daylight-saving gap.`,
@@ -153,10 +157,42 @@ export function parseLocalDateTime(value: string): LocalParts {
   // which was meant. It also makes ordering two endpoints ambiguous.
   if (isAmbiguousLocal(parts)) {
     throw new Error(
-      `${value} is ambiguous on this Mac — the clocks repeat that hour, so it happens twice. Pick a time outside the daylight-saving overlap.`,
+      `${value} is ambiguous on this Mac — the clocks repeat that time, so it happens twice. Pick a time outside the daylight-saving overlap.`,
     );
   }
   return parts;
+}
+
+function assertRealDate(typed: LocalParts, value: string): void {
+  const leap =
+    typed.year % 4 === 0 && (typed.year % 100 !== 0 || typed.year % 400 === 0);
+  const days =
+    typed.month === 2 && leap ? 29 : DAYS_IN_MONTH[typed.month - 1] ?? 0;
+  if (typed.month < 1 || typed.month > 12 || typed.day < 1 || typed.day > days) {
+    throw new Error(`Invalid date: ${value} (no such day)`);
+  }
+  if (typed.hours > 23 || typed.minutes > 59) {
+    throw new Error(`Invalid time: ${value}`);
+  }
+}
+
+/**
+ * Calendar events are created on the minute — the AppleScript sets seconds to
+ * zero — so a request carrying seconds would be honoured as something other
+ * than what was asked. A literal `:00` is the same instant and is allowed.
+ */
+function assertOnTheMinute(
+  seconds: string | undefined,
+  fraction: string | undefined,
+  value: string,
+): void {
+  const hasSeconds = seconds !== undefined && Number(seconds) !== 0;
+  const hasFraction = fraction !== undefined && Number(fraction) !== 0;
+  if (hasSeconds || hasFraction) {
+    throw new Error(
+      `${value} is not on the minute. Calendar events are created to the minute, so drop the seconds.`,
+    );
+  }
 }
 
 function partsOf(date: Date): LocalParts {
@@ -169,7 +205,11 @@ function partsOf(date: Date): LocalParts {
   };
 }
 
-/** The instant these wall-clock components name on this Mac. */
+/**
+ * The instant these wall-clock components name on this Mac. `setFullYear` is
+ * not optional: `new Date(26, 0, 1)` means 1926, so every year below 100 would
+ * otherwise land in the twentieth century.
+ */
 export function localPartsToDate(parts: LocalParts): Date {
   const date = new Date(parts.year, parts.month - 1, parts.day, parts.hours, parts.minutes);
   date.setFullYear(parts.year);
@@ -177,18 +217,20 @@ export function localPartsToDate(parts: LocalParts): Date {
 }
 
 /**
- * A wall-clock time inside a fall-back overlap occurs twice, an hour apart. It
- * is detected by stepping an hour either way in absolute time: if the clock
- * still reads the same, that reading is not unique. Checked in both directions
- * because which of the two instants `Date` picks for ambiguous components is
- * not something to depend on.
+ * A wall-clock time inside a fall-back overlap occurs twice. It is detected by
+ * stepping the transition's own length either way in absolute time: if the
+ * clock still reads the same, that reading is not unique. Both directions are
+ * probed because which of the two instants `Date` picks for ambiguous
+ * components is not something to depend on, and both an hour and half an hour
+ * are probed because not every zone shifts by an hour — Lord Howe Island moves
+ * by thirty minutes.
  */
 function isAmbiguousLocal(parts: LocalParts): boolean {
   const base = localPartsToDate(parts);
   const clock = (date: Date) => `${date.getHours()}:${date.getMinutes()}`;
   const here = clock(base);
-  for (const shift of [3_600_000, -3_600_000]) {
-    const moved = new Date(base.getTime() + shift);
+  for (const minutes of [60, -60, 30, -30]) {
+    const moved = new Date(base.getTime() + minutes * 60_000);
     if (clock(moved) === here && moved.getDate() === base.getDate()) {
       return true;
     }
