@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
+import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -30,7 +31,7 @@ const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 export function createMailServer(sessionFactory: () => MailSession = () => openSession()): McpServer {
   const server = new McpServer({
     name: "applemail",
-    version: "0.2.0",
+    version: "0.3.0",
     title: "Apple Mail (read-only)",
   });
 
@@ -168,8 +169,11 @@ export async function startStdioServer(): Promise<void> {
   await server.connect(transport);
 }
 
-const entry = process.argv[1] ?? "";
-if (entry.endsWith("server.ts") || entry.endsWith("server.js")) {
+// basename, not endsWith: "calendar-server.ts" also ends in "server.ts", so a
+// suffix test starts the *mail* server whenever the calendar server is the
+// entry point and anything pulls this module in — two servers on one stdio.
+const entry = basename(process.argv[1] ?? "");
+if (entry === "server.ts" || entry === "server.js") {
   startStdioServer().catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

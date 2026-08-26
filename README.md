@@ -1,8 +1,10 @@
 # AppleMailMCP
 
-An MCP server giving Claude Code read — and eventually write — access to Apple Mail on macOS.
+MCP servers giving Claude Code read — and eventually write — access to Apple Mail and Apple Calendar on macOS.
 
 Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLite envelope index, body retrieval from `.emlx` on disk, and an MCP server over stdio. That solves the immediate problem (*"did Apple ever reply about X?"*) in milliseconds with no daemon, no Mail.app dependency, and no write risk. Stage 4 adds send/reply/organise via AppleScript, behind a flag that defaults off.
+
+**Calendar ships alongside it** as a second server (`applecalendar`) over the same snapshot machinery: read events from the local store, and create one through Calendar.app behind a gate that defaults off. See [Calendar](#calendar).
 
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
@@ -152,11 +154,77 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 ---
 
+## Calendar
+
+A second MCP server, `applecalendar`, in the same repo and behind the same snapshot machinery. It is separate from `applemail` on purpose: the mail server's guarantee is that no write verb exists in it at all, and bolting a write-capable calendar tool onto it would quietly end that.
+
+### Verified groundwork
+
+Confirmed on macOS 26.6 / Darwin 25.6.0 on 2026-08-26. Counts are a snapshot of that day.
+
+| Fact | Value |
+|---|---|
+| Store | `~/Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb` (17.4 MB) |
+| Sidecars | `-wal` 3.4 MB, `-shm` 32 KB — CalendarAgent writes continuously |
+| `~/Library/Calendars` | **empty** — the pre-Catalina path every older guide names. Not consulted |
+| Accounts (`Store`) | 4 — `Default` (type 0), `Other` (5), `iCloud` (2), `Reminders` (6) |
+| Calendars | 13 |
+| `CalendarItem` rows | 4,231, all `entity_type = 2` (events; reminders are a different entity type) |
+| `OccurrenceCache` rows | 4,108, covering 940 distinct events |
+
+**Dates are Core Data reference-date seconds — epoch 2001-01-01, stored as REAL.** Add `978307200` for a unix epoch. Mail's columns are unix seconds, so nothing in `format.ts` can be pointed at these columns unconverted.
+
+**All-day events are floating and inclusive.** All 742 of them carry `start_tz = '_float'` and a start divisible by 86400, and a single-day one measures 86,399 seconds — it ends at 23:59:59 on its own day, not at midnight on the next. They are returned as a plain `YYYY-MM-DD` date, because rendering one as an instant is how an all-day event lands on the wrong day for anyone but UTC.
+
+Join keys, each verified by row count rather than assumed: `Participant.owner_id` → `CalendarItem.ROWID`, `Participant.identity_id` → `Identity.rowid`, `CalendarItem.organizer_id` → `Participant.ROWID`, `CalendarItem.location_id` → `Location.ROWID`, `Recurrence.owner_id` and `Alarm.calendaritem_owner_id` → `CalendarItem.ROWID`. `Calendar.type` is NULL for every calendar, so the account row is what distinguishes iCloud from local from subscribed.
+
+### Repeating events, and what the cache does not cover
+
+Occurrences come from `OccurrenceCache`, which Calendar maintains only between `OccurrenceCacheStart` and `OccurrenceCacheEnd` — about two years either side of today on the store checked. Outside that window the cache is empty.
+
+Non-repeating events outside the window are still found, straight from `CalendarItem`. Repeating ones are **not** expanded there, and the result says so in `notes` rather than returning an empty list. Reporting a weekly meeting once, on the day it started in 2019, would be worse than admitting the range is not covered — this is the same rule as mail's "not found locally".
+
+### Writing
+
+`create_event` goes through Calendar.app via `osascript`, never through SQLite. CalendarAgent owns that database — it maintains the `*Changes` sync journal and the occurrence and alarm caches — so a direct INSERT is invisible at best and corrupting at worst.
+
+- **Off by default.** With `APPLECAL_ENABLE_WRITE` unset the tool is not registered, so it is absent from `tools/list` rather than merely refusing.
+- **No attendees.** Inviting people is not undoable from the recipients' side, so the parameter does not exist yet.
+- **`dryRun`** resolves and validates the event, returns exactly what would be handed to osascript, and writes nothing.
+- Values reach AppleScript as `on run argv` arguments, never interpolated into the source, so a quote or a newline in a title is data and cannot become script.
+- First use prompts for Automation access to Calendar; a denial comes back as an instruction to grant it, not as `-1743`.
+
+### CLI
+
+```sh
+node src/calendar-cli.ts list-calendars
+node src/calendar-cli.ts search --from 2026-09-01 --to 2026-09-30
+node src/calendar-cli.ts search --title standup --calendar Personal
+node src/calendar-cli.ts get --id 4231
+node src/calendar-cli.ts create --calendar Personal --title "Coffee" --start 2026-09-01T14:00 --dry-run
+node src/calendar-cli.ts mcp        # stdio MCP server
+```
+
+`--db` points at a fixture. Without it the live store is copied to a temp snapshot first; SQLite never opens the group container.
+
+### Tools
+
+| Tool | Arguments |
+|---|---|
+| `list_calendars` | — |
+| `search_events` | `title`, `notes`, `calendar`, `from`, `to`, `limit` (default 20, cap 50) |
+| `get_event` | `id` — notes, location, organizer, attendees, recurrence, alarms |
+| `create_event` | `calendar`, `title`, `start`, `end`, `allDay`, `location`, `notes`, `url`, `alarmMinutesBefore`, `dryRun` — **only when `APPLECAL_ENABLE_WRITE=1`** |
+
+`search_events` reports `occurrenceWindow` on every call, so the caller can always see the range repeats are expanded over.
+
+---
+
 ## Design rules
 
-**Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off.
+**Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`, until Stage 4's lands and absorbs it.
 
-**SQLite never opens the live envelope index.** Mail.app owns that file and writes to it continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
+**SQLite never opens a live store.** Mail.app owns the envelope index and CalendarAgent owns `Calendar.sqlitedb` and writes to it continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
 
 **A snapshot must be consistent or refused.** The database and its `-wal` are cloned as two operations, so a checkpoint in between can pair an old main image with a WAL describing pages it has never seen — which replays into structurally valid B-trees and would return silently wrong rows. The clone is bracketed by a fingerprint (size, mtime, ctime, inode of index/`-wal`/`-shm`) and retried if anything moved. `PRAGMA quick_check` is deliberately *not* used: it costs 374ms on a 52MB store with a fresh session per tool call, and it passes on exactly the corruption that matters.
 
@@ -207,7 +275,7 @@ scripts/deploy.sh --list
 scripts/deploy.sh <git-ref>    # publish a specific revision
 ```
 
-A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against the staged server — asserting the five expected tools are present and that no write verb has appeared — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
+A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against **both** staged servers — asserting mail's five tools and calendar's three read-only tools are present and that no write verb has appeared in either, with the write gate forced off for the check — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
 
 Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and are immutable; `current` is a symlink. Five are kept so `--rollback` has somewhere to go. Override with `APPLEMAIL_DEPLOY_ROOT` and `APPLEMAIL_KEEP_RELEASES`.
 
@@ -215,7 +283,10 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 
 ```sh
 claude mcp add applemail -s user -- node ~/.local/share/applemail/current/src/server.ts
+claude mcp add applecalendar -s user -- node ~/.local/share/applemail/current/src/calendar-server.ts
 ```
+
+To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools.
 
 `-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
 
@@ -245,7 +316,7 @@ Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC
 
 Writes are blocked by four layers. They are not equivalent, and the distinction matters:
 
-1. **The live index is cloned**; SQLite is never pointed at `~/Library/Mail`. This protects the user's mail store specifically — it does not stop SQLite writing to the private snapshot.
+1. **The live store is cloned**; SQLite is never pointed at `~/Library/Mail` or at the Calendar group container. This protects the user's data specifically — it does not stop SQLite writing to the private snapshot.
 2. `mode=ro` in the connection URI
 3. `readOnly: true` on the `DatabaseSync` handle
 4. A SQLite authorizer allowing only `SELECT`, `READ`, `FUNCTION` and `RECURSIVE`, plus a wrapper that rejects any statement not starting with `SELECT`
@@ -254,7 +325,9 @@ Layers 2–4 are what make the connection itself read-only; layer 1 is what make
 
 Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns are escaped with an explicit `ESCAPE` clause. No tool accepts a filesystem path or SQL text.
 
-Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window.
+Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window. Calendar reads are capped the same way.
+
+Calendar's one write verb is outside these layers by construction: it never touches SQLite, it is unregistered unless `APPLECAL_ENABLE_WRITE=1`, it only ever adds an event (nothing existing is modified or deleted), and it cannot invite anyone.
 
 ## Known limitations
 
@@ -263,18 +336,21 @@ Output is bounded — result counts capped, bodies sliced with an explicit conti
 - **`get_message` fails rather than degrading** when a body is malformed, instead of returning metadata with `bodyStatus: "unavailable"`.
 - **Whole-message buffering.** Reporting attachment names and sizes parses the entire message, so a multi-MB attachment costs a proportional memory spike.
 - **Exchange is untested.** `ews_folders` is empty on the development machine, so EWS paths are out of scope.
-- **`--subject "-urgent"`** and negative epochs cannot be passed: the flag parser rejects any value beginning with `-`.
+- **`--subject "-urgent"`** and negative epochs cannot be passed: the mail flag parser rejects any value beginning with `-`. The calendar CLI's parser does not have this bug.
+- **Repeating calendar events outside the occurrence cache window are not expanded.** The window is reported on every search and the gap is called out in `notes`; expanding `Recurrence` + `ExceptionDate` ourselves is the open follow-up.
+- **`create_event` cannot invite attendees**, set a recurrence, or modify or delete an existing event.
+- **Reminders share `Calendar.sqlitedb`** as a different entity type and are deliberately not surfaced.
 
 ## Development
 
 ```sh
-npm test        # 51 tests, synthetic fixtures only — never touches ~/Library/Mail
+npm test        # 86 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
 ```
 
-Tests build a synthetic index and `.emlx` tree. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
+Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. 51 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 86 tests passing.
 
-Stage 4 (write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
+Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

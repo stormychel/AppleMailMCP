@@ -23,6 +23,21 @@ const READ_ACTIONS = new Set<number>([
 export const DEFAULT_LIMIT = 50;
 export const MAX_LIMIT = 1000;
 
+/**
+ * Both stores this repo reads — Mail's envelope index and Calendar's
+ * Calendar.sqlitedb — are owned by a daemon that writes to them continuously,
+ * so the snapshot, authorizer and fingerprint machinery below is shared. Only
+ * "which live store must SQLite never open" differs, and that is this hook.
+ */
+export type LiveStoreGuard = (path: string, home?: string) => boolean;
+
+export type OpenIndexOptions = {
+  /** Returns true when the path is (or hardlinks) the live store. */
+  isLive?: LiveStoreGuard;
+  /** Owner named in snapshot errors: "Mail", "Calendar". */
+  label?: string;
+};
+
 export class ReadOnlyIndex {
   readonly path: string;
   readonly openedViaSnapshot: boolean;
@@ -59,29 +74,40 @@ export class ReadOnlyIndex {
   }
 }
 
-export function openIndex(indexPath: string, home?: string): ReadOnlyIndex {
+export function openIndex(
+  indexPath: string,
+  home?: string,
+  options: OpenIndexOptions = {},
+): ReadOnlyIndex {
+  const isLive = options.isLive ?? isInsideLiveMailStore;
+  const label = options.label ?? "Mail";
   const abs = resolve(indexPath);
   if (!existsSync(abs)) {
-    throw new Error(`Envelope index not found: ${abs}`);
+    throw new Error(`Database not found: ${abs}`);
   }
 
-  if (isInsideLiveMailStore(abs, home)) {
-    const snapshot = snapshotLiveIndex(abs);
+  if (isLive(abs, home)) {
+    const snapshot = snapshotLiveIndex(abs, label);
     try {
-      return openReadOnlyFile(snapshot.file, snapshot.dir);
+      return openReadOnlyFile(snapshot.file, snapshot.dir, isLive, label);
     } catch (error) {
       rmSync(snapshot.dir, { recursive: true, force: true });
       throw error;
     }
   }
 
-  return openReadOnlyFile(abs, null);
+  return openReadOnlyFile(abs, null, isLive, label);
 }
 
-function openReadOnlyFile(filePath: string, snapshotDir: string | null): ReadOnlyIndex {
-  if (isInsideLiveMailStore(filePath)) {
+function openReadOnlyFile(
+  filePath: string,
+  snapshotDir: string | null,
+  isLive: LiveStoreGuard,
+  label: string,
+): ReadOnlyIndex {
+  if (isLive(filePath)) {
     throw new Error(
-      `Refusing to let SQLite open the live Mail store at ${filePath}. Snapshot it first.`,
+      `Refusing to let SQLite open the live ${label} store at ${filePath}. Snapshot it first.`,
     );
   }
 
@@ -126,7 +152,10 @@ const SNAPSHOT_ATTEMPTS = 3;
  * it protects. The live store is only ever read here; a bad snapshot is
  * discarded, never written back.
  */
-export function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: string } {
+export function snapshotLiveIndex(
+  liveIndexPath: string,
+  label = "Mail",
+): { dir: string; file: string } {
   const wal = liveIndexPath + "-wal";
   let lastFingerprint = "";
 
@@ -166,7 +195,7 @@ export function snapshotLiveIndex(liveIndexPath: string): { dir: string; file: s
     `Could not take a consistent snapshot of ${liveIndexPath} in ${SNAPSHOT_ATTEMPTS} attempts. ` +
       (lastError
         ? `Last error: ${lastError.message}`
-        : `Mail kept writing (last state ${lastFingerprint}).`) +
+        : `${label} kept writing (last state ${lastFingerprint}).`) +
       " Retry in a moment.",
   );
 }
@@ -210,6 +239,6 @@ function assertSelect(sql: string): void {
     .replace(/--[^\n]*/g, " ")
     .trim();
   if (!/^SELECT\b/i.test(stripped)) {
-    throw new Error("only SELECT statements are allowed against the envelope index");
+    throw new Error("only SELECT statements are allowed against the store");
   }
 }

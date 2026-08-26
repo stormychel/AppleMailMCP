@@ -1,0 +1,189 @@
+#!/usr/bin/env node
+//
+//  calendar-server.ts
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 26/08/2026.
+//
+
+import { basename } from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
+import { parseAppleDateInput } from "./calendar/format.ts";
+import { openCalendarSession, type CalendarSession } from "./calendar/session.ts";
+import { createEvent, writeEnabled, WRITE_ENV } from "./calendar/write.ts";
+
+export const MCP_DEFAULT_LIMIT = 20;
+export const MCP_MAX_LIMIT = 50;
+
+const READ_ONLY = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const WRITES = {
+  readOnlyHint: false,
+  // Nothing existing is modified or removed — create_event only ever adds.
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
+
+export function createCalendarServer(
+  sessionFactory: () => CalendarSession = () => openCalendarSession(),
+  options: { enableWrite?: boolean; osascriptPath?: string } = {},
+): McpServer {
+  const server = new McpServer({
+    name: "applecalendar",
+    version: "0.3.0",
+    title: "Apple Calendar",
+  });
+
+  const withSession = async (fn: (session: CalendarSession) => Promise<unknown> | unknown) => {
+    let session: CalendarSession | null = null;
+    try {
+      session = sessionFactory();
+      const result = await fn(session);
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    } catch (error) {
+      return errorEnvelope(error);
+    } finally {
+      session?.close();
+    }
+  };
+
+  server.registerTool(
+    "list_calendars",
+    {
+      title: "List Calendars",
+      description:
+        "Read-only list of calendars in the local Calendar store, with the account each belongs to. Use the exact titles from here when creating an event.",
+      annotations: READ_ONLY,
+    },
+    async () => withSession((session) => listCalendars(session.index)),
+  );
+
+  server.registerTool(
+    "search_events",
+    {
+      title: "Search Events",
+      description:
+        "Read-only search of the local Calendar store. Repeating events are expanded only inside Calendar's occurrence cache window, which is reported as occurrenceWindow — a range outside it comes back with a note saying repeats are not covered, not with a confident empty answer. All-day events return a plain date; timed events return an instant in UTC plus the event's own timeZone.",
+      inputSchema: {
+        title: z.string().optional().describe("Title substring"),
+        notes: z.string().optional().describe("Notes/description substring"),
+        calendar: z.string().optional().describe("Calendar title substring"),
+        from: z.string().optional().describe("Range start: ISO-8601, YYYYMMDD, or a unix epoch of 9+ digits"),
+        to: z.string().optional().describe("Range end: ISO-8601, YYYYMMDD, or a unix epoch of 9+ digits"),
+        limit: limitSchema.describe(`Max rows (default ${MCP_DEFAULT_LIMIT}, cap ${MCP_MAX_LIMIT})`),
+      },
+      annotations: READ_ONLY,
+    },
+    async (args) =>
+      withSession((session) =>
+        searchEvents(session.index, {
+          title: args.title,
+          notes: args.notes,
+          calendar: args.calendar,
+          from: args.from ? parseAppleDateInput(args.from) : undefined,
+          to: args.to ? parseAppleDateInput(args.to) : undefined,
+          limit: args.limit ?? MCP_DEFAULT_LIMIT,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "get_event",
+    {
+      title: "Get Event",
+      description:
+        "Read-only fetch of one event: notes, location, organizer, attendees, recurrence rule and alarms. Dates are the master item's, not a single occurrence's.",
+      inputSchema: {
+        id: z.number().int().positive().describe("CalendarItem.ROWID, as returned by search_events"),
+      },
+      annotations: READ_ONLY,
+    },
+    async (args) => withSession((session) => getEvent(session.index, args.id)),
+  );
+
+  // Registered, not merely refused: with the gate off the tool is absent from
+  // tools/list, so a model cannot decide to try it.
+  if (options.enableWrite ?? writeEnabled()) {
+    server.registerTool(
+      "create_event",
+      {
+        title: "Create Event",
+        description:
+          "Creates one event through Calendar.app. Times are local wall-clock on this Mac. Attendees are deliberately not supported — inviting people is not undoable from the recipients' side. Pass dryRun to see exactly what would be created without writing.",
+        inputSchema: {
+          calendar: z.string().describe("Exact calendar title from list_calendars"),
+          title: z.string().describe("Event title"),
+          start: z
+            .string()
+            .describe("Local start, e.g. 2026-09-01T14:00. A trailing Z or offset is converted to local time."),
+          end: z.string().optional().describe("Local end. Defaults to one hour after start, or the same day when allDay."),
+          allDay: z.boolean().optional(),
+          location: z.string().optional(),
+          notes: z.string().optional(),
+          url: z.string().optional(),
+          alarmMinutesBefore: z.number().int().min(0).max(40320).optional(),
+          dryRun: z.boolean().optional().describe("Resolve and validate without creating anything"),
+        },
+        annotations: WRITES,
+      },
+      async (args) => {
+        try {
+          const result = createEvent(
+            {
+              calendar: args.calendar,
+              title: args.title,
+              start: args.start,
+              end: args.end,
+              allDay: args.allDay,
+              location: args.location,
+              notes: args.notes,
+              url: args.url,
+              alarmMinutesBefore: args.alarmMinutesBefore,
+            },
+            { dryRun: args.dryRun === true, osascriptPath: options.osascriptPath },
+          );
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          return errorEnvelope(error);
+        }
+      },
+    );
+  }
+
+  return server;
+}
+
+function errorEnvelope(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+  };
+}
+
+export async function startStdioServer(): Promise<void> {
+  const server = createCalendarServer();
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+export { WRITE_ENV };
+
+const entry = basename(process.argv[1] ?? "");
+if (entry === "calendar-server.ts" || entry === "calendar-server.js") {
+  startStdioServer().catch((error) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  });
+}

@@ -17,11 +17,10 @@ export function mailRootForHome(home: string = homedir()): string {
 }
 
 export function isInsideLiveMailStore(path: string, home: string = homedir()): boolean {
-  const live = canonicalPath(mailRootForHome(home)).toLowerCase();
-  const abs = canonicalPath(path).toLowerCase();
-  if (abs === live || abs.startsWith(live + "/")) {
+  if (isInsideCanonical(path, mailRootForHome(home))) {
     return true;
   }
+  const abs = canonicalPath(path);
   // realpath resolves symlinks but not hardlinks, and a hardlink to the live
   // Envelope Index is the same inode under a different name. Only reachable
   // via an explicit --index, but the invariant should not depend on that.
@@ -29,17 +28,33 @@ export function isInsideLiveMailStore(path: string, home: string = homedir()): b
 }
 
 function sharesInodeWithLiveIndex(absolutePath: string, home: string): boolean {
+  // The version directory is discovered, never assumed — V10 today, V11 next.
+  return sharesInodeWith(absolutePath, () => findMailStore(home).indexPath);
+}
+
+/**
+ * Shared with the Calendar store guard: realpath resolves symlinks but not
+ * hardlinks, and a hardlink to a live database is the same inode under a
+ * different name.
+ */
+export function sharesInodeWith(absolutePath: string, liveFile: () => string): boolean {
   try {
     const candidate = statSync(absolutePath);
     if (candidate.nlink < 2) {
       return false;
     }
-    // The version directory is discovered, never assumed — V10 today, V11 next.
-    const liveIndex = statSync(findMailStore(home).indexPath);
-    return candidate.dev === liveIndex.dev && candidate.ino === liveIndex.ino;
+    const live = statSync(liveFile());
+    return candidate.dev === live.dev && candidate.ino === live.ino;
   } catch {
     return false;
   }
+}
+
+/** True when `path` is `root` itself or lives under it, symlinks resolved. */
+export function isInsideCanonical(path: string, root: string): boolean {
+  const live = canonicalPath(root).toLowerCase();
+  const abs = canonicalPath(path).toLowerCase();
+  return abs === live || abs.startsWith(live + "/");
 }
 
 /**
@@ -48,7 +63,7 @@ function sharesInodeWithLiveIndex(absolutePath: string, home: string): boolean {
  * Compared case-folded because APFS is case-insensitive by default — a false
  * positive only costs us a snapshot, a false negative costs the invariant.
  */
-function canonicalPath(path: string): string {
+export function canonicalPath(path: string): string {
   const abs = resolve(path);
   try {
     return realpathSync(abs);
