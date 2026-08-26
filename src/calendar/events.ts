@@ -202,19 +202,17 @@ function coverageNotes(
     ];
   }
   const notes: string[] = [];
-  if (query.from !== undefined && query.from < cacheStart) {
+  // An absent bound is an unbounded one, so it reaches outside the window by
+  // definition. Treating "no `to`" as covered is how an open-ended search
+  // silently drops every later repeat.
+  if (query.from === undefined || query.from < cacheStart) {
     notes.push(
       `Repeating events are only expanded from ${appleToDisplay(cacheStart, false)}; earlier repeats are not included.`,
     );
   }
-  if (query.to !== undefined && query.to > cacheEnd) {
+  if (query.to === undefined || query.to > cacheEnd) {
     notes.push(
       `Repeating events are only expanded to ${appleToDisplay(cacheEnd, false)}; later repeats are not included.`,
-    );
-  }
-  if (query.from === undefined && query.to === undefined) {
-    notes.push(
-      `Repeating events are only expanded between ${appleToDisplay(cacheStart, false)} and ${appleToDisplay(cacheEnd, false)}.`,
     );
   }
   return notes;

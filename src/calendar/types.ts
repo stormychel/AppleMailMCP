@@ -86,7 +86,10 @@ export type EventQuery = {
 };
 
 export type NewEvent = {
-  calendar: string;
+  /** Calendar title. Refused when more than one calendar carries it. */
+  calendar?: string;
+  /** Calendar uuid from list_calendars — unambiguous where titles are not. */
+  calendarId?: string;
   title: string;
   start: string;
   end?: string;

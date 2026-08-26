@@ -28,6 +28,7 @@ Options:
   --title <text>         Title substring (search) / event title (create)
   --notes <text>         Notes substring (search) / event notes (create)
   --calendar <text>      Calendar title substring (search) / exact title (create)
+  --calendar-id <uuid>   Calendar uuid (create), for when two calendars share a title
   --from <date>          Range start: ISO-8601, YYYYMMDD or unix epoch (search)
   --to <date>            Range end (search)
   --limit <n>            Max rows (default 50, hard cap 1000)
@@ -67,8 +68,10 @@ async function main(): Promise<void> {
         `writing is disabled. Set ${WRITE_ENV}=1 to allow it, or pass --dry-run to see what would be created.`,
       );
     }
-    if (!flags.calendar) {
-      fail("--calendar is required for create (list-calendars shows the exact titles)");
+    if (!flags.calendar && !flags.calendarId) {
+      fail(
+        "--calendar or --calendar-id is required for create (list-calendars shows both)",
+      );
     }
     if (!flags.title) {
       fail("--title is required for create");
@@ -80,6 +83,7 @@ async function main(): Promise<void> {
       createEvent(
         {
           calendar: flags.calendar,
+          calendarId: flags.calendarId,
           title: flags.title,
           start: flags.start,
           end: flags.end,
@@ -133,6 +137,7 @@ type Flags = {
   title?: string;
   notes?: string;
   calendar?: string;
+  calendarId?: string;
   from?: string;
   to?: string;
   limit?: number;
@@ -179,6 +184,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--calendar":
         flags.calendar = next();
+        break;
+      case "--calendar-id":
+        flags.calendarId = next();
         break;
       case "--from":
         flags.from = next();

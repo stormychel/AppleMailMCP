@@ -7,6 +7,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  assertUnambiguousLocal,
   formatLocalParts,
   localPartsToDate,
   parseLocalDateTime,
@@ -63,8 +64,12 @@ export function createEvent(
   if (!title) {
     throw new Error("title is required");
   }
-  if (!event.calendar?.trim()) {
-    throw new Error("calendar is required — run list_calendars to see the exact titles");
+  const calendarTitle = event.calendar?.trim() ?? "";
+  const calendarId = event.calendarId?.trim() ?? "";
+  if (!calendarTitle && !calendarId) {
+    throw new Error(
+      "calendar is required — run list_calendars for the titles, or pass calendarId (its uuid)",
+    );
   }
 
   // The MCP schema bounds this, but the CLI and any direct caller do not. A
@@ -72,9 +77,11 @@ export function createEvent(
   // so -15 would set an alarm 15 minutes *after* the event.
   if (event.alarmMinutesBefore !== undefined) {
     const minutes = event.alarmMinutesBefore;
-    if (!Number.isFinite(minutes) || minutes < 0 || minutes > MAX_ALARM_MINUTES) {
+    // Integer, not merely finite: AppleScript coerces 1.5 to 2, so a fractional
+    // request would be honoured as a different alarm.
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_ALARM_MINUTES) {
       throw new Error(
-        `alarmMinutesBefore must be between 0 and ${MAX_ALARM_MINUTES} minutes (got ${minutes})`,
+        `alarmMinutesBefore must be a whole number of minutes between 0 and ${MAX_ALARM_MINUTES} (got ${minutes})`,
       );
     }
   }
@@ -86,7 +93,7 @@ export function createEvent(
   }
 
   const args = [
-    event.calendar.trim(),
+    calendarTitle,
     title,
     formatLocalParts(start),
     formatLocalParts(end),
@@ -94,11 +101,12 @@ export function createEvent(
     event.location?.trim() ?? "",
     event.notes ?? "",
     event.url?.trim() ?? "",
-    event.alarmMinutesBefore === undefined ? "" : String(Math.round(event.alarmMinutesBefore)),
+    event.alarmMinutesBefore === undefined ? "" : String(event.alarmMinutesBefore),
+    calendarId,
   ];
 
   const shared = {
-    calendar: event.calendar.trim(),
+    calendar: calendarTitle || calendarId,
     title,
     start: formatLocalParts(start),
     end: formatLocalParts(end),
@@ -140,13 +148,18 @@ function resolveEnd(event: NewEvent, start: LocalParts, allDay: boolean): LocalP
   // end in 1901.
   const asDate = localPartsToDate(start);
   asDate.setHours(asDate.getHours() + 1);
-  return {
+  const derived = {
     year: asDate.getFullYear(),
     month: asDate.getMonth() + 1,
     day: asDate.getDate(),
     hours: asDate.getHours(),
     minutes: asDate.getMinutes(),
   };
+  // The derived end goes through the same check a typed one would: an hour
+  // after 01:30 on the night the clocks go back is 02:30, which is refused when
+  // supplied explicitly and must not slip in by default.
+  assertUnambiguousLocal(derived, "The default end, one hour after the start,");
+  return derived;
 }
 
 /**
@@ -190,14 +203,18 @@ function explainOsascriptFailure(stderr: string): string {
   if (/-600|isn['’]t running|not running/i.test(message)) {
     return `Calendar.app could not be reached: ${message}. Open Calendar and retry.`;
   }
-  if (/No calendar named/i.test(message)) {
-    return `${message}. Run list_calendars for the exact titles.`;
+  if (/More than one calendar/i.test(message)) {
+    return `${message}. Run list_calendars and pass calendarId (the calendar's uuid) instead.`;
+  }
+  if (/No calendar (named|with identifier)/i.test(message)) {
+    return `${message}. Run list_calendars for the exact titles and ids.`;
   }
   return message;
 }
 
 /**
- * Month is assigned from the constant list rather than an integer: coercing a
+ * Ten arguments, positional. Month is assigned from the constant list rather
+ * than an integer: coercing a
  * number into `month of` is the classic AppleScript foot-gun, and `day` is set
  * to 1 first so assigning a month never overflows out of a 31-day date.
  */
@@ -212,13 +229,23 @@ on run argv
   set theNotes to item 7 of argv
   set theURL to item 8 of argv
   set alarmSpec to item 9 of argv
+  set calId to item 10 of argv
 
   set startDate to my parseSpec(startSpec)
   set endDate to my parseSpec(endSpec)
 
   tell application "Calendar"
-    set matches to (every calendar whose title is calName)
-    if (count of matches) is 0 then error "No calendar named " & calName
+    if calId is not "" then
+      set matches to (every calendar whose calendarIdentifier is calId)
+      if (count of matches) is 0 then error "No calendar with identifier " & calId
+    else
+      set matches to (every calendar whose title is calName)
+      if (count of matches) is 0 then error "No calendar named " & calName
+      -- Titles are not unique across accounts, and silently taking the first
+      -- match would create the event in whichever calendar happened to sort
+      -- first.
+      if (count of matches) > 1 then error "More than one calendar is named " & calName
+    end if
     set targetCalendar to item 1 of matches
     set newEvent to make new event at end of events of targetCalendar with properties {summary:theSummary, start date:startDate, end date:endDate, allday event:isAllDay}
     if theLocation is not "" then set location of newEvent to theLocation

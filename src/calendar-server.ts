@@ -122,7 +122,14 @@ export function createCalendarServer(
         description:
           "Creates one event through Calendar.app. Times are local wall-clock on this Mac. Attendees are deliberately not supported — inviting people is not undoable from the recipients' side. Pass dryRun to see exactly what would be created without writing.",
         inputSchema: {
-          calendar: z.string().describe("Exact calendar title from list_calendars"),
+          calendar: z
+            .string()
+            .optional()
+            .describe("Exact calendar title from list_calendars. Refused if two calendars share it."),
+          calendarId: z
+            .string()
+            .optional()
+            .describe("The calendar's uuid from list_calendars — use when titles collide"),
           title: z.string().describe("Event title"),
           start: z
             .string()
@@ -142,6 +149,7 @@ export function createCalendarServer(
           const result = createEvent(
             {
               calendar: args.calendar,
+              calendarId: args.calendarId,
               title: args.title,
               start: args.start,
               end: args.end,

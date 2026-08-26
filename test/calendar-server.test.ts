@@ -213,7 +213,10 @@ describe("create_event", () => {
     // The newline in the title becomes two log lines; the joined form is what
     // osascript received.
     assert.equal(args.slice(1, 3).join("\n"), title);
-    assert.equal(args.at(-1), "15");
+    // Nine positional values plus the calendar id, which is empty when the
+    // calendar was named by title.
+    assert.equal(args.at(-2), "15");
+    assert.equal(args.at(-1), "");
   });
 
   it("refuses a date that does not exist rather than rolling it forward", () => {
@@ -253,7 +256,7 @@ describe("create_event", () => {
           { calendar: "Personal", title: "x", start: "2026-09-01T18:00", alarmMinutesBefore: -15 },
           { dryRun: true },
         ),
-      /alarmMinutesBefore must be between 0 and 40320/,
+      /alarmMinutesBefore must be a whole number/,
     );
   });
 
@@ -328,6 +331,43 @@ describe("create_event", () => {
     );
     assert.equal(result.dryRun, true);
     assert.notEqual(result.start, result.end);
+  });
+
+  it("refuses a fractional alarm rather than rounding it", () => {
+    assert.throws(
+      () =>
+        createEvent(
+          { calendar: "Personal", title: "x", start: "2026-09-01T18:00", alarmMinutesBefore: 1.5 },
+          { dryRun: true },
+        ),
+      /whole number/,
+    );
+  });
+
+  it("takes a calendar id when a title would be ambiguous", () => {
+    const result = createEvent(
+      { calendarId: "CAL-1", title: "x", start: "2026-09-01T14:00" },
+      { dryRun: true },
+    );
+    assert.equal(result.calendar, "CAL-1");
+    assert.equal(result.arguments?.at(-1), "CAL-1");
+    assert.throws(
+      () => createEvent({ title: "x", start: "2026-09-01T14:00" }, { dryRun: true }),
+      /calendar is required/,
+    );
+  });
+
+  it("refuses a default end that lands inside a repeated hour", () => {
+    // An hour after 01:30 on the night the clocks go back is 02:30, which is
+    // refused when typed and must not arrive by default either.
+    const overlap = new Date("2026-10-25T02:30");
+    if (new Date(overlap.getTime() + 3_600_000).getHours() !== overlap.getHours()) {
+      return;
+    }
+    assert.throws(
+      () => createEvent({ calendar: "Personal", title: "x", start: "2026-10-25T01:30" }, { dryRun: true }),
+      /The default end, one hour after the start,.*ambiguous/s,
+    );
   });
 
   it("refuses an end before the start", () => {

@@ -149,6 +149,22 @@ describe("searchEvents", () => {
     assert.equal(result.occurrenceWindow.timeZone, "Europe/Brussels");
   });
 
+  it("warns about an unbounded side of the range, not just an out-of-range one", () => {
+    const openEnded = withIndex((index) =>
+      searchEvents(index, { from: parseAppleDateInput("2026-09-01") }),
+    );
+    assert.equal(openEnded.notes?.length, 1);
+    assert.match(openEnded.notes?.[0] ?? "", /only expanded to 2027-01-01/);
+
+    const openStart = withIndex((index) =>
+      searchEvents(index, { to: parseAppleDateInput("2026-09-30") }),
+    );
+    assert.match(openStart.notes?.[0] ?? "", /only expanded from 2026-01-01/);
+
+    const bothOpen = withIndex((index) => searchEvents(index, {}));
+    assert.equal(bothOpen.notes?.length, 2);
+  });
+
   it("reports a zero-result search as not found locally", () => {
     const result = withIndex((index) => searchEvents(index, { title: "nothing matches this" }));
     assert.equal(result.count, 0);

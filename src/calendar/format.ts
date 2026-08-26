@@ -152,9 +152,9 @@ export function parseLocalDateTime(value: string): LocalParts {
   if (parts.year < 1 || parts.year > 9999) {
     throw new Error(`Year out of range: ${value} (1 to 9999)`);
   }
-  // An hour the clocks repeat cannot be expressed as wall-clock components:
-  // AppleScript would pick one of the two instants and there is no way to say
-  // which was meant. It also makes ordering two endpoints ambiguous.
+  // A repeated wall-clock time cannot be expressed as components: AppleScript
+  // would pick one of the two instants and there is no way to say which was
+  // meant. It also makes ordering two endpoints ambiguous.
   if (isAmbiguousLocal(parts)) {
     throw new Error(
       `${value} is ambiguous on this Mac — the clocks repeat that time, so it happens twice. Pick a time outside the daylight-saving overlap.`,
@@ -217,25 +217,49 @@ export function localPartsToDate(parts: LocalParts): Date {
 }
 
 /**
- * A wall-clock time inside a fall-back overlap occurs twice. It is detected by
- * stepping the transition's own length either way in absolute time: if the
- * clock still reads the same, that reading is not unique. Both directions are
- * probed because which of the two instants `Date` picks for ambiguous
- * components is not something to depend on, and both an hour and half an hour
- * are probed because not every zone shifts by an hour — Lord Howe Island moves
- * by thirty minutes.
+ * A wall-clock time inside a fall-back overlap occurs twice, and there is no
+ * way to say which instant was meant in components alone.
+ *
+ * The transition's size is measured rather than assumed: the UTC offset twelve
+ * hours either side is compared, and if it moved, the local clock is stepped by
+ * exactly that much. Probing fixed amounts would only ever cover the zones
+ * thought of — an hour misses Lord Howe Island's thirty minutes, and thirty and
+ * sixty both miss Troll station's two hours. Where no transition is near, this
+ * is two offset lookups and no further work.
  */
 function isAmbiguousLocal(parts: LocalParts): boolean {
   const base = localPartsToDate(parts);
-  const clock = (date: Date) => `${date.getHours()}:${date.getMinutes()}`;
+  const half = 12 * 3_600_000;
+  const before = new Date(base.getTime() - half).getTimezoneOffset();
+  const after = new Date(base.getTime() + half).getTimezoneOffset();
+  if (before === after) {
+    return false;
+  }
+
+  const clock = (date: Date) =>
+    `${date.getFullYear()}-${date.getMonth()}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`;
   const here = clock(base);
-  for (const minutes of [60, -60, 30, -30]) {
-    const moved = new Date(base.getTime() + minutes * 60_000);
-    if (clock(moved) === here && moved.getDate() === base.getDate()) {
+  const transition = (after - before) * 60_000;
+  for (const shift of [transition, -transition]) {
+    if (clock(new Date(base.getTime() + shift)) === here) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Throws unless these components name exactly one instant on this Mac. Applied
+ * to derived times as well as parsed ones: an end computed as start + 1 hour
+ * can land inside an overlap that the same value would be refused for if it had
+ * been typed.
+ */
+export function assertUnambiguousLocal(parts: LocalParts, label: string): void {
+  if (isAmbiguousLocal(parts)) {
+    throw new Error(
+      `${label} (${formatLocalParts(parts)}) is ambiguous on this Mac — the clocks repeat that time, so it happens twice. Give an explicit end outside the daylight-saving overlap.`,
+    );
+  }
 }
 
 export function formatLocalParts(parts: LocalParts): string {
