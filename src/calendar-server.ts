@@ -125,11 +125,11 @@ export function createCalendarServer(
           calendar: z
             .string()
             .optional()
-            .describe("Exact calendar title from list_calendars. Refused if two calendars share it."),
+            .describe("Exact calendar title from list_calendars. Refused if two calendars share it. Use this or calendarId, not both."),
           calendarId: z
             .string()
             .optional()
-            .describe("The calendar's uuid from list_calendars — use when titles collide"),
+            .describe("The calendar's uuid from list_calendars — use instead of calendar when titles collide"),
           title: z.string().describe("Event title"),
           start: z
             .string()

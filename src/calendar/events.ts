@@ -346,13 +346,22 @@ function toEventRow(row: RawEvent): EventRow {
 }
 
 export function getEvent(index: ReadOnlyIndex, id: number): EventDetail {
-  const row = index.get<RawEvent & { description: string | null; creation_date: number | null; last_modified: number | null; organizer_id: number | null }>(
+  const row = index.get<
+    RawEvent & {
+      description: string | null;
+      hidden: number | null;
+      creation_date: number | null;
+      last_modified: number | null;
+      organizer_id: number | null;
+    }
+  >(
     `
     SELECT ${EVENT_COLUMNS},
       ci.start_date AS start_date,
       ci.end_date AS end_date,
       0 AS from_cache,
       ci.description AS description,
+      ci.hidden AS hidden,
       ci.creation_date AS creation_date,
       ci.last_modified AS last_modified,
       ci.organizer_id AS organizer_id
@@ -372,6 +381,10 @@ export function getEvent(index: ReadOnlyIndex, id: number): EventDetail {
   delete base.occurrence;
   return {
     ...base,
+    // search_events filters hidden items out; a lookup by ROWID still returns
+    // one, because it exists and claiming otherwise would be a lie. Saying so
+    // is the difference.
+    hidden: row.hidden === 1,
     notes: row.description,
     organizer: organizerFor(index, row.organizer_id),
     attendees: attendeesFor(index, id),

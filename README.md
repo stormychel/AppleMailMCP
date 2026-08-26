@@ -192,7 +192,7 @@ Non-repeating events outside the window are still found, straight from `Calendar
 - **No attendees.** Inviting people is not undoable from the recipients' side, so the parameter does not exist yet.
 - **`dryRun`** resolves and validates the event, returns exactly what would be handed to osascript, and writes nothing.
 - Values reach AppleScript as `on run argv` arguments, never interpolated into the source, so a quote or a newline in a title is data and cannot become script.
-- **A title matching two calendars is refused**, not resolved to whichever sorts first — titles are not unique across accounts. Pass `calendarId` (the uuid from `list_calendars`) instead.
+- **A title matching two calendars is refused**, not resolved to whichever sorts first — titles are not unique across accounts. Pass `calendarId` (the uuid from `list_calendars`) instead — one or the other, never both.
 - First use prompts for Automation access to Calendar; a denial comes back as an instruction to grant it, not as `-1743`.
 
 ### CLI
@@ -214,7 +214,7 @@ node src/calendar-cli.ts mcp        # stdio MCP server
 |---|---|
 | `list_calendars` | — |
 | `search_events` | `title`, `notes`, `calendar`, `from`, `to`, `limit` (default 20, cap 50) |
-| `get_event` | `id` — notes, location, organizer, attendees, recurrence, alarms |
+| `get_event` | `id` — notes, location, organizer, attendees, recurrence, alarms. A hidden item is returned marked `hidden`, not denied |
 | `create_event` | `calendar` or `calendarId`, `title`, `start`, `end`, `allDay`, `location`, `notes`, `url`, `alarmMinutesBefore`, `dryRun` — **only when `APPLECAL_ENABLE_WRITE=1`** |
 
 `search_events` reports `occurrenceWindow` on every call, so the caller can always see the range repeats are expanded over.
@@ -347,13 +347,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 104 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
+npm test        # 105 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 104 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 105 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

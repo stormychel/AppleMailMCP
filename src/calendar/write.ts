@@ -71,6 +71,12 @@ export function createEvent(
       "calendar is required — run list_calendars for the titles, or pass calendarId (its uuid)",
     );
   }
+  // Both, and the id would win while the title was reported back. Two
+  // selectors that disagree have no safe resolution, and picking one silently
+  // is how an event lands in a calendar nobody named.
+  if (calendarTitle && calendarId) {
+    throw new Error("pass either calendar or calendarId, not both");
+  }
 
   // The MCP schema bounds this, but the CLI and any direct caller do not. A
   // negative value is the one that actually misfires: AppleScript negates it,

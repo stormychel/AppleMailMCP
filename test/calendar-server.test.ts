@@ -355,6 +355,15 @@ describe("create_event", () => {
       () => createEvent({ title: "x", start: "2026-09-01T14:00" }, { dryRun: true }),
       /calendar is required/,
     );
+    // Two selectors that disagree have no safe resolution.
+    assert.throws(
+      () =>
+        createEvent(
+          { calendar: "Personal", calendarId: "CAL-2", title: "x", start: "2026-09-01T14:00" },
+          { dryRun: true },
+        ),
+      /not both/,
+    );
   });
 
   it("refuses a default end that lands inside a repeated hour", () => {

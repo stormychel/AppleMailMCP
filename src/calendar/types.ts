@@ -43,6 +43,8 @@ export type EventRow = {
 };
 
 export type EventDetail = EventRow & {
+  /** True for items search_events filters out; a ROWID lookup still returns them. */
+  hidden: boolean;
   notes: string | null;
   organizer: string | null;
   attendees: AttendeeRow[];

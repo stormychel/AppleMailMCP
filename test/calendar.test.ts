@@ -231,6 +231,13 @@ describe("getEvent", () => {
     assert.equal(weekly.recurrence?.specifier, "FREQ=WEEKLY");
   });
 
+  it("marks a hidden item as hidden rather than pretending it is gone", () => {
+    const hidden = withIndex((index) => getEvent(index, EVENT_IDS.hidden));
+    assert.equal(hidden.hidden, true);
+    const standup = withIndex((index) => getEvent(index, EVENT_IDS.standup));
+    assert.equal(standup.hidden, false);
+  });
+
   it("refuses to return a reminder as an event", () => {
     assert.throws(
       () => withIndex((index) => getEvent(index, EVENT_IDS.reminder)),
