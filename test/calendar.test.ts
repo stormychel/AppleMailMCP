@@ -170,6 +170,23 @@ describe("searchEvents", () => {
     );
   });
 
+  it("does not spend the limit on one multi-day event's per-day rows", () => {
+    // Both events here are repeating, so the cache is their only source: with a
+    // per-query LIMIT of 2, the conference's three rows would consume it and
+    // the sprint review would vanish from a list that reported room for two.
+    const result = withIndex((index) =>
+      searchEvents(index, {
+        from: parseAppleDateInput("2026-09-20"),
+        to: parseAppleDateInput("2026-09-30"),
+        limit: 2,
+      }),
+    );
+    assert.deepEqual(
+      result.events.map((e) => e.id),
+      [EVENT_IDS.conference, EVENT_IDS.sprintReview],
+    );
+  });
+
   it("caps the number of rows returned", () => {
     const result = withIndex((index) => searchEvents(index, { ...SEPTEMBER, limit: 2 }));
     assert.equal(result.events.length, 2);

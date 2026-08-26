@@ -339,18 +339,19 @@ Calendar's one write verb is outside these layers by construction: it never touc
 - **`--subject "-urgent"`** and negative epochs cannot be passed: the mail flag parser rejects any value beginning with `-`. The calendar CLI's parser does not have this bug.
 - **Repeating calendar events outside the occurrence cache window are not expanded.** The window is reported on every search and the gap is called out in `notes`; expanding `Recurrence` + `ExceptionDate` ourselves is the open follow-up.
 - **`create_event` cannot invite attendees**, set a recurrence, or modify or delete an existing event.
+- **Times inside a daylight-saving transition are refused**, not guessed: an hour the clocks skip does not exist, and an hour they repeat cannot be said unambiguously through AppleScript's wall-clock components.
 - **Reminders share `Calendar.sqlitedb`** as a different entity type and are deliberately not surfaced.
 
 ## Development
 
 ```sh
-npm test        # 93 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
+npm test        # 97 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 93 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 97 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

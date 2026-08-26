@@ -122,16 +122,31 @@ export function listCalendars(index: ReadOnlyIndex): CalendarListResult {
   };
 }
 
+/**
+ * How many rows each half may return before deduplication. It cannot be the
+ * caller's limit: a multi-day event has one cache row per day and they all
+ * collapse into a single occurrence, so a limit of 2 spent on one three-day
+ * event would report one event and hide everything after it. The budget is
+ * still bounded — nothing here can scan a whole store — and a query that
+ * exhausts it says so rather than quietly returning a short list.
+ */
+const SCAN_CEILING = 2_000;
+
+function scanBudget(limit: number): number {
+  return Math.min(Math.max(limit * 4, limit + 64), SCAN_CEILING);
+}
+
 export function searchEvents(index: ReadOnlyIndex, query: EventQuery = {}): EventSearchResult {
   const limit = clampLimit(query.limit, DEFAULT_LIMIT, MAX_LIMIT);
+  const budget = scanBudget(limit);
   const cacheStart = readNumericProperty(index, "OccurrenceCacheStart");
   const cacheEnd = readNumericProperty(index, "OccurrenceCacheEnd");
 
+  const fromCache = index.all<RawEvent>(...occurrenceSql(query, budget));
+  const fromItems = index.all<RawEvent>(...directSql(query, budget));
+
   const merged = new Map<string, EventRow>();
-  for (const row of [
-    ...index.all<RawEvent>(...occurrenceSql(query, limit)),
-    ...index.all<RawEvent>(...directSql(query, limit)),
-  ]) {
+  for (const row of [...fromCache, ...fromItems]) {
     const event = toEventRow(row);
     // One event can arrive from both halves — a non-recurring event inside the
     // cache window is in OccurrenceCache and in CalendarItem. Same id and same
@@ -147,6 +162,11 @@ export function searchEvents(index: ReadOnlyIndex, query: EventQuery = {}): Even
     .slice(0, limit);
 
   const caveats = coverageNotes(query, cacheStart, cacheEnd);
+  if (fromCache.length >= budget || fromItems.length >= budget) {
+    caveats.push(
+      `More than ${budget} rows matched, so this list may be missing events. Narrow the date range.`,
+    );
+  }
   return {
     count: events.length,
     limit,

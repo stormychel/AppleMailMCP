@@ -6,7 +6,12 @@
 //
 
 import { spawnSync } from "node:child_process";
-import { formatLocalParts, parseLocalDateTime, type LocalParts } from "./format.ts";
+import {
+  formatLocalParts,
+  localPartsToDate,
+  parseLocalDateTime,
+  type LocalParts,
+} from "./format.ts";
 import type { NewEvent } from "./types.ts";
 
 export const WRITE_ENV = "APPLECAL_ENABLE_WRITE";
@@ -141,8 +146,17 @@ function resolveEnd(event: NewEvent, start: LocalParts, allDay: boolean): LocalP
   };
 }
 
+/**
+ * Compared as instants, not as formatted strings. Wall-clock ordering reverses
+ * across a daylight-saving transition — 02:45 then 02:15 is half an hour
+ * forward on the night the clocks go back — and a string compare cannot see
+ * that. The parser refuses readings inside a repeated hour, which is the only
+ * way that reversal is reachable today; comparing instants means it stays
+ * correct if that ever relaxes. Ambiguity being refused is also what makes the
+ * instant each set of components names unique.
+ */
 function compareParts(a: LocalParts, b: LocalParts): number {
-  return formatLocalParts(a).localeCompare(formatLocalParts(b));
+  return localPartsToDate(a).getTime() - localPartsToDate(b).getTime();
 }
 
 function runOsascript(args: string[], osascriptPath: string): string | null {

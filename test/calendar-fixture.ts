@@ -32,6 +32,7 @@ export const EVENT_IDS = {
   hidden: 5,
   reminder: 6,
   conference: 7,
+  sprintReview: 8,
 } as const;
 
 /**
@@ -224,12 +225,21 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
     0, 0, 0, 0, "UID-REMINDER", 1, null, null,
   );
 
-  // Spans three days, so the cache holds one row per day for it.
+  // Spans three days, so the cache holds one row per day for it. Repeating, so
+  // the direct query cannot find it and the cache is the only source — which is
+  // what makes a per-query LIMIT spent on its three rows visible.
   item.run(
     EVENT_IDS.conference, "Conference", null, null,
     apple("2026-09-20T08:00:00Z"), "Europe/Brussels", apple("2026-09-22T17:00:00Z"), "Europe/Brussels",
     0, 1, null, 1, null, null, null,
-    0, 0, 0, 0, "UID-CONFERENCE", 2, null, null,
+    0, 1, 0, 0, "UID-CONFERENCE", 2, null, null,
+  );
+
+  item.run(
+    EVENT_IDS.sprintReview, "Sprint review", null, null,
+    apple("2026-09-23T09:00:00Z"), "Europe/Brussels", apple("2026-09-23T10:00:00Z"), "Europe/Brussels",
+    0, 1, null, 1, null, null, null,
+    0, 1, 0, 0, "UID-SPRINT", 2, null, null,
   );
 
   const identity = db.prepare(`INSERT INTO Identity (rowid, display_name, address) VALUES (?, ?, ?)`);
@@ -247,6 +257,14 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
     `INSERT INTO Recurrence (ROWID, frequency, interval, count, end_date, specifier, owner_id)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(1, 2, 1, 0, null, "FREQ=WEEKLY", EVENT_IDS.weeklySync);
+  db.prepare(
+    `INSERT INTO Recurrence (ROWID, frequency, interval, count, end_date, specifier, owner_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(2, 3, 1, 0, null, "FREQ=MONTHLY", EVENT_IDS.conference);
+  db.prepare(
+    `INSERT INTO Recurrence (ROWID, frequency, interval, count, end_date, specifier, owner_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(3, 2, 1, 0, null, "FREQ=WEEKLY", EVENT_IDS.sprintReview);
 
   const alarm = db.prepare(
     `INSERT INTO Alarm (ROWID, trigger_date, trigger_interval, type, calendaritem_owner_id, disabled)
@@ -285,6 +303,10 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
       apple(`${day}T00:00:00Z`), apple("2026-09-20T08:00:00Z"), apple("2026-09-22T17:00:00Z"),
     );
   }
+  occurrence.run(
+    apple("2026-09-23T00:00:00Z"), EVENT_IDS.sprintReview, 1, 1,
+    apple("2026-09-23T09:00:00Z"), null, apple("2026-09-23T10:00:00Z"),
+  );
 
   db.close();
   return { dir: root, dbPath };

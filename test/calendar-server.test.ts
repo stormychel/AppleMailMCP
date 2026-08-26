@@ -257,6 +257,46 @@ describe("create_event", () => {
     );
   });
 
+  it("refuses input shapes Date would parse by guessing", () => {
+    for (const start of ["2026-2-29", "2026/02/29", "+010000-01-01T00:00Z", "next tuesday", "1 Sep 2026"]) {
+      assert.throws(
+        () => createEvent({ calendar: "Personal", title: "x", start }, { dryRun: true }),
+        /Invalid date-time/,
+        start,
+      );
+    }
+  });
+
+  it("refuses an hour the clocks repeat, which cannot be said unambiguously", () => {
+    const overlap = new Date("2026-10-25T02:30");
+    const anHourLater = new Date(overlap.getTime() + 3_600_000);
+    // Only meaningful where the machine observes a fall-back overlap.
+    if (anHourLater.getHours() !== overlap.getHours()) {
+      return;
+    }
+    assert.throws(
+      () => createEvent({ calendar: "Personal", title: "x", start: "2026-10-25T02:30" }, { dryRun: true }),
+      /ambiguous on this Mac/,
+    );
+  });
+
+  it("accepts an event that straddles a clock change", () => {
+    // 23:30Z to 02:30Z is three hours forward across Europe's fall-back night.
+    // Both endpoints are outside the repeated hour, so both are expressible;
+    // the event must not be rejected for the wall clock advancing by only two.
+    const result = createEvent(
+      {
+        calendar: "Personal",
+        title: "Night shift",
+        start: "2026-10-24T23:30Z",
+        end: "2026-10-25T02:30Z",
+      },
+      { dryRun: true },
+    );
+    assert.equal(result.dryRun, true);
+    assert.notEqual(result.start, result.end);
+  });
+
   it("refuses an end before the start", () => {
     assert.throws(
       () =>
