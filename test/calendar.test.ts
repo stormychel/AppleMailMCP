@@ -72,11 +72,15 @@ describe("searchEvents", () => {
     assert.equal(standup?.calendar, "Personal");
     assert.equal(standup?.["has-attendees"], true);
 
-    const offsite = result.events.find((e) => e.id === EVENT_IDS.offsite);
-    assert.equal(offsite?.allDay, true);
-    assert.equal(offsite?.start, "2026-09-03");
+    const offsite = result.events.filter((e) => e.id === EVENT_IDS.offsite);
+    // The cache holds this day as local midnight and CalendarItem holds it as
+    // UTC midnight. Both must render to the 3rd — and therefore deduplicate to
+    // one row rather than appearing as the 2nd and the 3rd.
+    assert.equal(offsite.length, 1);
+    assert.equal(offsite[0].allDay, true);
+    assert.equal(offsite[0].start, "2026-09-03");
     // Inclusive end: a one-day all-day event must not report the next day.
-    assert.equal(offsite?.end, "2026-09-03");
+    assert.equal(offsite[0].end, "2026-09-03");
   });
 
   it("expands a repeating event once per occurrence", () => {

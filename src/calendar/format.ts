@@ -30,25 +30,64 @@ export function unixToApple(value: number): number {
 }
 
 /**
- * All-day events are stored floating and midnight-aligned: on this machine all
- * 742 of them carry `start_tz = '_float'` and a value exactly divisible by
- * 86400. Rendering one as an instant is how an all-day event ends up on the
- * wrong day for anyone east or west of UTC, so it comes back as a plain
- * calendar date and the caller can see from `allDay` which it is.
+ * All-day events are stored floating, and which midnight they are anchored to
+ * depends on the table they came out of:
+ *
+ * - `CalendarItem` anchors them to **UTC** midnight. All 742 all-day rows on
+ *   the store checked carry `start_tz = '_float'` and a value exactly divisible
+ *   by 86400.
+ * - `OccurrenceCache` anchors them to **local** midnight in
+ *   `OccurrenceCacheTimeZone`. Every all-day row there sits at 79200 or 82800
+ *   seconds past a UTC midnight — 86400 less two hours or one, which is
+ *   Brussels in summer and in winter.
+ *
+ * A birthday on 28 August is `1604-08-28 00:00:00` UTC in the item table and
+ * `2026-08-27 22:00:00` UTC in the cache. Both mean the 28th. Reading the
+ * second as UTC reports the 27th, which is how an all-day event ends up a day
+ * early for everyone east of Greenwich — so the zone a value is anchored to has
+ * to travel with it.
+ *
+ * The end is inclusive in both, so truncating it to a date is right rather than
+ * off by one: a single-day all-day event measures 86,399 seconds, ending at
+ * 23:59:59 on its own day rather than at midnight on the next.
  */
 export function appleToDisplay(
   value: number | null | undefined,
   allDay: boolean,
+  zone: string = "UTC",
 ): string | null {
   const unix = appleToUnix(value);
   if (unix === null) {
     return null;
   }
-  const iso = epochToIso(unix);
-  if (!iso) {
+  if (!allDay) {
+    return epochToIso(unix);
+  }
+  return calendarDateIn(new Date(unix * 1000), zone);
+}
+
+/**
+ * The calendar date this instant falls on in `zone`. `en-CA` because it formats
+ * as YYYY-MM-DD; an unusable zone falls back to UTC rather than throwing, since
+ * the caller can sanity-check a date but cannot see a thrown one at all.
+ */
+function calendarDateIn(date: Date, zone: string): string | null {
+  if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return allDay ? iso.slice(0, 10) : iso;
+  for (const timeZone of [zone, "UTC"]) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(date);
+    } catch {
+      // Fall through to UTC.
+    }
+  }
+  return date.toISOString().slice(0, 10);
 }
 
 /**

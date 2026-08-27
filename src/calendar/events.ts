@@ -144,10 +144,11 @@ export function searchEvents(index: ReadOnlyIndex, query: EventQuery = {}): Even
 
   const fromCache = index.all<RawEvent>(...occurrenceSql(query, budget));
   const fromItems = index.all<RawEvent>(...directSql(query, budget));
+  const cacheZone = readProperty(index, "OccurrenceCacheTimeZone");
 
   const merged = new Map<string, EventRow>();
   for (const row of [...fromCache, ...fromItems]) {
-    const event = toEventRow(row);
+    const event = toEventRow(row, cacheZone);
     // One event can arrive from both halves — a non-recurring event inside the
     // cache window is in OccurrenceCache and in CalendarItem. Same id and same
     // start means same occurrence.
@@ -175,7 +176,7 @@ export function searchEvents(index: ReadOnlyIndex, query: EventQuery = {}): Even
     occurrenceWindow: {
       start: appleToDisplay(cacheStart, false),
       end: appleToDisplay(cacheEnd, false),
-      timeZone: readProperty(index, "OccurrenceCacheTimeZone"),
+      timeZone: cacheZone,
     },
     source: "local",
     snapshot: index.openedViaSnapshot,
@@ -322,16 +323,23 @@ function commonFilters(query: EventQuery): { where: string[]; params: unknown[] 
   return { where, params };
 }
 
-function toEventRow(row: RawEvent): EventRow {
+/**
+ * An all-day date is anchored to UTC midnight in CalendarItem and to local
+ * midnight in OccurrenceCache, so which zone renders it depends on where the
+ * row came from. Getting this wrong reports every cached all-day event a day
+ * early east of Greenwich, and a day late west of it.
+ */
+function toEventRow(row: RawEvent, cacheZone: string | null): EventRow {
   const allDay = row.all_day === 1;
+  const zone = row.from_cache === 1 ? cacheZone ?? "UTC" : "UTC";
   return {
     id: row.id,
     uid: row.uid,
     calendar: row.calendar_title,
     calendarId: row.calendar_id,
     title: row.title,
-    start: appleToDisplay(row.start_date, allDay),
-    end: appleToDisplay(row.end_date, allDay),
+    start: appleToDisplay(row.start_date, allDay, zone),
+    end: appleToDisplay(row.end_date, allDay, zone),
     allDay,
     timeZone: row.start_tz,
     location: row.location_title,
@@ -377,7 +385,7 @@ export function getEvent(index: ReadOnlyIndex, id: number): EventDetail {
     throw new Error(`Event ${id} ${NOT_FOUND_LOCALLY}.`);
   }
 
-  const base = toEventRow(row);
+  const base = toEventRow(row, null);
   delete base.occurrence;
   return {
     ...base,

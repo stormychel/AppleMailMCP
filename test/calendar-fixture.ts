@@ -21,6 +21,27 @@ export function apple(iso: string): number {
   return Math.floor(Date.parse(iso) / 1000) - APPLE_EPOCH_OFFSET;
 }
 
+export const CACHE_ZONE = "Europe/Brussels";
+
+/**
+ * Midnight on this date **in `zone`**, as Core Data reference-date seconds.
+ *
+ * This is how OccurrenceCache really stores an all-day event — 2026-09-03 is
+ * held as 2026-09-02T22:00:00Z in a UTC+2 zone — while CalendarItem holds the
+ * same day as UTC midnight. Writing both conventions into the fixture is the
+ * point: with UTC midnight in both, a reader that ignores the zone looks
+ * correct here and reports every cached all-day event a day early on a real
+ * store.
+ */
+export function appleZonedMidnight(date: string, zone: string = CACHE_ZONE): number {
+  const utcMidnight = Date.parse(`${date}T00:00:00Z`);
+  const at = new Date(utcMidnight);
+  const asUtc = new Date(at.toLocaleString("en-US", { timeZone: "UTC" }));
+  const asZone = new Date(at.toLocaleString("en-US", { timeZone: zone }));
+  const offsetMs = asZone.getTime() - asUtc.getTime();
+  return Math.floor((utcMidnight - offsetMs) / 1000) - APPLE_EPOCH_OFFSET;
+}
+
 export const CACHE_START = apple("2026-01-01T00:00:00Z");
 export const CACHE_END = apple("2027-01-01T00:00:00Z");
 
@@ -150,7 +171,7 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
   props.run("_ClientVersion", "19002");
   props.run("OccurrenceCacheStart", String(CACHE_START));
   props.run("OccurrenceCacheEnd", String(CACHE_END));
-  props.run("OccurrenceCacheTimeZone", "Europe/Brussels");
+  props.run("OccurrenceCacheTimeZone", CACHE_ZONE);
 
   const store = db.prepare(`INSERT INTO Store (ROWID, name, type, external_id) VALUES (?, ?, ?, ?)`);
   store.run(1, "iCloud", 2, "ACCOUNT-UUID");
@@ -306,6 +327,14 @@ export function createCalendarFixture(dir?: string): CalendarFixture {
   occurrence.run(
     apple("2026-09-23T00:00:00Z"), EVENT_IDS.sprintReview, 1, 1,
     apple("2026-09-23T09:00:00Z"), null, apple("2026-09-23T10:00:00Z"),
+  );
+  // An all-day event as the cache really holds one: local midnight in
+  // OccurrenceCacheTimeZone, with an inclusive 23:59:59 end. The same day sits
+  // at UTC midnight in CalendarItem, so this row and that one must render to
+  // the same date.
+  occurrence.run(
+    appleZonedMidnight("2026-09-03"), EVENT_IDS.offsite, 1, 1,
+    appleZonedMidnight("2026-09-03"), null, appleZonedMidnight("2026-09-03") + 86_399,
   );
 
   db.close();
