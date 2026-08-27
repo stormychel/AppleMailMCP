@@ -7,7 +7,7 @@
 //
 
 import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
-import { parseAppleDateInput } from "./calendar/format.ts";
+import { parseRangeBound } from "./calendar/format.ts";
 import { openCalendarSession } from "./calendar/session.ts";
 import { createEvent, writeEnabled, WRITE_ENV } from "./calendar/write.ts";
 
@@ -29,8 +29,10 @@ Options:
   --notes <text>         Notes substring (search) / event notes (create)
   --calendar <text>      Calendar title substring (search) / exact title (create)
   --calendar-id <uuid>   Calendar uuid (create), for when two calendars share a title
-  --from <date>          Range start: ISO-8601, YYYYMMDD or unix epoch (search)
-  --to <date>            Range end (search)
+  --from <date>          Range start (search). A bare date means that whole
+                         day in local time; a timestamp is that instant
+  --to <date>            Range end, inclusive (search). A bare date covers
+                         through 23:59:59 that day — same date as --from is one day
   --limit <n>            Max rows (default 50, hard cap 1000)
   --start <when>         Local start, e.g. 2026-09-01T14:00 (create)
   --end <when>           Local end; defaults to +1h, or the same day if --all-day
@@ -111,8 +113,8 @@ async function main(): Promise<void> {
           title: flags.title,
           notes: flags.notes,
           calendar: flags.calendar,
-          from: flags.from ? parseAppleDateInput(flags.from) : undefined,
-          to: flags.to ? parseAppleDateInput(flags.to) : undefined,
+          from: flags.from ? parseRangeBound(flags.from, "from") : undefined,
+          to: flags.to ? parseRangeBound(flags.to, "to") : undefined,
           limit: flags.limit,
         }),
       );

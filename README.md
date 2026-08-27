@@ -199,7 +199,7 @@ Non-repeating events outside the window are still found, straight from `Calendar
 
 ```sh
 node src/calendar-cli.ts list-calendars
-node src/calendar-cli.ts search --from 2026-09-01 --to 2026-09-30
+node src/calendar-cli.ts search --from 2026-08-27 --to 2026-08-27   # one whole day
 node src/calendar-cli.ts search --title standup --calendar Personal
 node src/calendar-cli.ts get --id 4231
 node src/calendar-cli.ts create --calendar Personal --title "Coffee" --start 2026-09-01T14:00 --dry-run
@@ -213,7 +213,7 @@ node src/calendar-cli.ts mcp        # stdio MCP server
 | Tool | Arguments |
 |---|---|
 | `list_calendars` | — |
-| `search_events` | `title`, `notes`, `calendar`, `from`, `to`, `limit` (default 20, cap 50) |
+| `search_events` | `title`, `notes`, `calendar`, `from`, `to`, `limit` (default 20, cap 50). A bare date means that whole day in local time; the same date for both is a single day |
 | `get_event` | `id` — notes, location, organizer, attendees, recurrence, alarms. A hidden item is returned marked `hidden`, not denied |
 | `create_event` | `calendar` or `calendarId`, `title`, `start`, `end`, `allDay`, `location`, `notes`, `url`, `alarmMinutesBefore`, `dryRun` — **only when `APPLECAL_ENABLE_WRITE=1`** |
 
@@ -347,13 +347,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 105 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
+npm test        # 109 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 105 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 109 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

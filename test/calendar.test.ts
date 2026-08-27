@@ -12,7 +12,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { getEvent, listCalendars, searchEvents } from "../src/calendar/events.ts";
-import { appleToDisplay, parseAppleDateInput, unixToApple } from "../src/calendar/format.ts";
+import {
+  appleToDisplay,
+  parseAppleDateInput,
+  parseRangeBound,
+  unixToApple,
+} from "../src/calendar/format.ts";
 import { openCalendarSession } from "../src/calendar/session.ts";
 import { calendarRootForHome, isInsideLiveCalendarStore } from "../src/calendar/store.ts";
 import { apple, createCalendarFixture, EVENT_IDS } from "./calendar-fixture.ts";
@@ -47,6 +52,51 @@ describe("calendar dates", () => {
 
   it("renders all-day events as a plain date so they cannot shift a day", () => {
     assert.equal(appleToDisplay(apple("2026-09-03T00:00:00Z"), true), "2026-09-03");
+  });
+});
+
+describe("range bounds", () => {
+  it("stretches a bare date across the whole local day", () => {
+    const from = parseRangeBound("2026-09-03", "from");
+    const to = parseRangeBound("2026-09-03", "to");
+    // Midnight to 23:59:59 of one day, whatever this machine's offset is.
+    assert.equal(to - from, 86_399);
+    assert.equal(parseRangeBound("20260903", "from"), from);
+  });
+
+  it("uses a timestamp as the instant it names", () => {
+    assert.equal(
+      parseRangeBound("2026-09-03T12:00:00Z", "to"),
+      parseAppleDateInput("2026-09-03T12:00:00Z"),
+    );
+  });
+
+  it("refuses a bare date that does not exist", () => {
+    assert.throws(() => parseRangeBound("2026-02-29", "from"), /no such day/);
+  });
+
+  it("does not pull the next day's all-day events into a single-day search", () => {
+    // The occurrence cache anchors an all-day event to local midnight, so an
+    // upper bound at the next day's midnight matches its start exactly. Asking
+    // for one day must not answer with the following day's events.
+    const third = withIndex((index) =>
+      searchEvents(index, {
+        from: parseRangeBound("2026-09-03", "from"),
+        to: parseRangeBound("2026-09-03", "to"),
+      }),
+    );
+    assert.deepEqual(
+      third.events.map((e) => e.id),
+      [EVENT_IDS.offsite],
+    );
+
+    const second = withIndex((index) =>
+      searchEvents(index, {
+        from: parseRangeBound("2026-09-02", "from"),
+        to: parseRangeBound("2026-09-02", "to"),
+      }),
+    );
+    assert.equal(second.events.some((e) => e.id === EVENT_IDS.offsite), false);
   });
 });
 

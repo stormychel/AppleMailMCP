@@ -99,6 +99,49 @@ export function parseAppleDateInput(value: string): number {
   return unixToApple(parseDateInput(value));
 }
 
+const BARE_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const COMPACT_DATE = /^(\d{4})(\d{2})(\d{2})$/;
+
+/**
+ * A search bound. A bare date means the **whole of that day in local time**:
+ * `--from 2026-08-27 --to 2026-08-27` is that Thursday, midnight to 23:59:59.
+ *
+ * Reading a bare date as an instant at UTC midnight is wrong at both ends. As
+ * an upper bound it truncates the day — `--to 2026-09-30` dropped everything
+ * after 02:00 local on the 30th. And because the occurrence cache anchors an
+ * all-day event to local midnight, an upper bound at the next day's midnight
+ * pulled *tomorrow's* all-day events into today: asking for 27 August returned
+ * two birthdays that belong to the 28th, because their stored start is exactly
+ * that boundary.
+ *
+ * A value carrying a time is used as the instant it names.
+ */
+export function parseRangeBound(value: string, edge: "from" | "to"): number {
+  const trimmed = value.trim();
+  const match = BARE_DATE.exec(trimmed) ?? COMPACT_DATE.exec(trimmed);
+  if (!match) {
+    return parseAppleDateInput(trimmed);
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const bound =
+    edge === "from"
+      ? new Date(year, month - 1, day, 0, 0, 0, 0)
+      : new Date(year, month - 1, day, 23, 59, 59, 0);
+  bound.setFullYear(year);
+  if (
+    Number.isNaN(bound.getTime()) ||
+    bound.getFullYear() !== year ||
+    bound.getMonth() + 1 !== month ||
+    bound.getDate() !== day
+  ) {
+    throw new Error(`Invalid date: ${value} (no such day)`);
+  }
+  return unixToApple(Math.floor(bound.getTime() / 1000));
+}
+
 /**
  * Wall-clock components in the machine's local timezone. AppleScript builds a
  * date by assigning components, which is locale-proof in a way that handing it

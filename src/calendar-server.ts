@@ -11,7 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
-import { parseAppleDateInput } from "./calendar/format.ts";
+import { parseRangeBound } from "./calendar/format.ts";
 import { openCalendarSession, type CalendarSession } from "./calendar/session.ts";
 import { createEvent, writeEnabled, WRITE_ENV } from "./calendar/write.ts";
 
@@ -79,8 +79,14 @@ export function createCalendarServer(
         title: z.string().optional().describe("Title substring"),
         notes: z.string().optional().describe("Notes/description substring"),
         calendar: z.string().optional().describe("Calendar title substring"),
-        from: z.string().optional().describe("Range start: ISO-8601, YYYYMMDD, or a unix epoch of 9+ digits"),
-        to: z.string().optional().describe("Range end: ISO-8601, YYYYMMDD, or a unix epoch of 9+ digits"),
+        from: z
+          .string()
+          .optional()
+          .describe("Range start. A bare date (2026-08-27) means that whole day in local time; a timestamp is used as the instant it names."),
+        to: z
+          .string()
+          .optional()
+          .describe("Range end, inclusive. A bare date covers through 23:59:59 that day in local time — pass the same date as from for a single day."),
         limit: limitSchema.describe(`Max rows (default ${MCP_DEFAULT_LIMIT}, cap ${MCP_MAX_LIMIT})`),
       },
       annotations: READ_ONLY,
@@ -91,8 +97,8 @@ export function createCalendarServer(
           title: args.title,
           notes: args.notes,
           calendar: args.calendar,
-          from: args.from ? parseAppleDateInput(args.from) : undefined,
-          to: args.to ? parseAppleDateInput(args.to) : undefined,
+          from: args.from ? parseRangeBound(args.from, "from") : undefined,
+          to: args.to ? parseRangeBound(args.to, "to") : undefined,
           limit: args.limit ?? MCP_DEFAULT_LIMIT,
         }),
       ),
