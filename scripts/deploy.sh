@@ -21,6 +21,7 @@ RELEASES="$ROOT/releases"
 CURRENT="$ROOT/current"
 KEEP="${APPLEMAIL_KEEP_RELEASES:-5}"
 SERVER_REL="src/server.ts"
+CALENDAR_SERVER_REL="src/calendar-server.ts"
 
 REF="origin/main"
 SKIP_TESTS=0
@@ -37,7 +38,7 @@ Options:
   --rollback       Point `current` back at the previous release
   --list           List retained releases
   --skip-tests     Deploy without running the suite (not recommended)
-  --register       Print the claude mcp add command for the deployed path
+  --register       Print the claude mcp add commands for the deployed path
   -h, --help       This
 
 The deployed tree is exported from git, so uncommitted and untracked files in
@@ -122,12 +123,14 @@ case "$ACTION" in
       printf 'BEHIND — run scripts/deploy.sh to publish %s\n' "$remote"
       git -C "$REPO" log --oneline "$live..$REF" 2>/dev/null | sed 's/^/  /' || true
     fi
-    registered="$(node -e 'try{const d=require(require("os").homedir()+"/.claude.json");const s=(d.mcpServers||{}).applemail;process.stdout.write(s?(s.args||[]).join(" "):"(not registered)")}catch(e){process.stdout.write("(unreadable)")}' 2>/dev/null || echo "(unreadable)")"
-    printf 'claude runs: %s\n' "$registered"
-    case "$registered" in
-      "$CURRENT"/*) ;;
-      *) printf 'NOTE: Claude is not pointed at the deployed copy. See --register.\n' ;;
-    esac
+    for server in applemail applecalendar; do
+      registered="$(SERVER_NAME="$server" node -e 'try{const d=require(require("os").homedir()+"/.claude.json");const s=(d.mcpServers||{})[process.env.SERVER_NAME];process.stdout.write(s?(s.args||[]).join(" "):"(not registered)")}catch(e){process.stdout.write("(unreadable)")}' 2>/dev/null || echo "(unreadable)")"
+      printf 'claude runs %-14s %s\n' "$server:" "$registered"
+      case "$registered" in
+        "$CURRENT"/*) ;;
+        *) printf 'NOTE: %s is not pointed at the deployed copy. See --register.\n' "$server" ;;
+      esac
+    done
     exit 0
     ;;
   list)
@@ -136,7 +139,9 @@ case "$ACTION" in
     ;;
   register)
     printf 'claude mcp add applemail -s user -- node %s/%s\n' "$CURRENT" "$SERVER_REL"
-    printf '\n(remove the old registration first: claude mcp remove applemail -s user)\n'
+    printf 'claude mcp add applecalendar -s user -- node %s/%s\n' "$CURRENT" "$CALENDAR_SERVER_REL"
+    printf '\n(remove the old registrations first: claude mcp remove applemail -s user)\n'
+    printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     exit 0
     ;;
   rollback)
@@ -156,7 +161,7 @@ case "$ACTION" in
     [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
-    say "restart Claude Code, or run: pkill -f '$SERVER_REL'"
+    say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'"
     exit 0
     ;;
 esac
@@ -231,28 +236,54 @@ if [ "$SKIP_TESTS" -eq 0 ]; then
   rm -f "$test_log"
 fi
 
-# A real MCP handshake against the staged server. Tests exercise the modules;
-# this proves the thing Claude actually spawns starts and answers.
-say "smoke-testing the MCP handshake"
+# A real MCP handshake against each staged server. Tests exercise the modules;
+# this proves the things Claude actually spawns start and answer — and that the
+# tool surface is the one this release claims. The mail server must still carry
+# no write verb at all; the calendar server must not grow one unless the deploy
+# was told to enable it, which it is not.
+say "smoke-testing the MCP handshakes"
 smoke_log="$ROOT/.smoke-$$.log"
-( cd "$staging" && SERVER="$staging/src/server.ts" node --input-type=module -e '
+( cd "$staging" && SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" node --input-type=module -e '
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [process.env.SERVER],
-});
-const client = new Client({ name: "deploy-smoke", version: "0" });
-await client.connect(transport);
-const names = (await client.listTools()).tools.map((t) => t.name).sort();
-const expected = ["get_message","get_thread","list_accounts","list_mailboxes","search_mail"];
-if (names.join(",") !== expected.join(",")) {
-  throw new Error(`unexpected tools: ${names.join(", ")}`);
+
+async function toolsOf(script) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [script],
+    // The gate is read at registration time, so an operator env that happens to
+    // enable writes must not change what a release is verified to expose.
+    env: { ...process.env, APPLECAL_ENABLE_WRITE: "" },
+  });
+  const client = new Client({ name: "deploy-smoke", version: "0" });
+  await client.connect(transport);
+  const names = (await client.listTools()).tools.map((t) => t.name).sort();
+  await client.close();
+  return names;
 }
-if (names.some((n) => /send|reply|flag|move|draft|delete/i.test(n))) {
-  throw new Error("a write verb appeared in a read-only release");
+
+const checks = [
+  {
+    label: "applemail",
+    script: process.env.SERVER,
+    expected: ["get_message","get_thread","list_accounts","list_mailboxes","search_mail"],
+  },
+  {
+    label: "applecalendar",
+    script: process.env.CALENDAR_SERVER,
+    expected: ["get_event","list_calendars","search_events"],
+  },
+];
+
+for (const check of checks) {
+  const names = await toolsOf(check.script);
+  if (names.join(",") !== check.expected.join(",")) {
+    throw new Error(`${check.label}: unexpected tools: ${names.join(", ")}`);
+  }
+  if (names.some((n) => /send|reply|flag|move|draft|delete|create|update/i.test(n))) {
+    throw new Error(`${check.label}: a write verb appeared in a release that gates writes off`);
+  }
 }
-await client.close();
 ' ) >"$smoke_log" 2>&1 || {
   printf 'deploy: MCP smoke test failed; not deploying %s\n' "$sha" >&2
   sed 's/^/    /' "$smoke_log" >&2
@@ -283,3 +314,4 @@ fi
 printf '\ndeployed %s\n' "$sha"
 printf 'Running Claude sessions keep the old process until they restart:\n'
 printf '  pkill -f %s\n' "$SERVER_REL"
+printf '  pkill -f %s\n' "$CALENDAR_SERVER_REL"

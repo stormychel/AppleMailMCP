@@ -2,7 +2,16 @@
   "mcpServers": {
     "applemail": {
       "command": "node",
-      "args": ["src/server.ts"],
+      "args": [
+        "src/server.ts"
+      ],
+      "cwd": "/Users/michelstorms/Source/AppleMailMCP"
+    },
+    "applecalendar": {
+      "command": "node",
+      "args": [
+        "src/calendar-server.ts"
+      ],
       "cwd": "/Users/michelstorms/Source/AppleMailMCP"
     }
   }
