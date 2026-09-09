@@ -624,6 +624,13 @@ describe("conversation paging", () => {
       void store;
       assert.throws(() => decodeCursor("not-a-cursor"), /Malformed cursor/);
       assert.throws(() => decodeCursor("123.4:notanid"), /Malformed cursor/);
+      assert.throws(() => decodeCursor("1e9:1"), /Malformed cursor/);
+      assert.throws(() => decodeCursor("12.5:1"), /Malformed cursor/);
+      assert.throws(() => decodeCursor(" 12:1"), /Malformed cursor/);
+      // Wider than int64: caught here rather than surfacing from the bind as
+      // "BigInt value is too large to bind", which names nothing useful.
+      assert.throws(() => decodeCursor(`${"9".repeat(40)}:1`), /Malformed cursor/);
+      assert.throws(() => decodeCursor("810582583294441216:9007199254740993"), /Malformed cursor/);
     });
   });
 

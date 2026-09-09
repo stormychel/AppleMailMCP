@@ -585,6 +585,10 @@ function encodeCursor(rawDate: string | null, id: number): string {
   return `${rawDate ?? ""}:${id}`;
 }
 
+/** SQLite stores INTEGER as signed 64-bit; a wider value cannot be bound. */
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+
 export function decodeCursor(token: string): { rawDate: bigint | null; id: number } {
   const at = token.lastIndexOf(":");
   if (at < 0) {
@@ -599,7 +603,13 @@ export function decodeCursor(token: string): { rawDate: bigint | null; id: numbe
   if (!Number.isSafeInteger(id)) {
     throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
   }
-  return { rawDate: datePart === "" ? null : BigInt(datePart), id };
+  const rawDate = datePart === "" ? null : BigInt(datePart);
+  // Rejected here rather than at bind time, where it surfaces as an opaque
+  // "BigInt value is too large to bind" instead of naming the real problem.
+  if (rawDate !== null && (rawDate < INT64_MIN || rawDate > INT64_MAX)) {
+    throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
+  }
+  return { rawDate, id };
 }
 
 /** Trims a row's body in place and flags it, so the caller can match first. */
