@@ -88,9 +88,20 @@ export const MESSAGE_IDS = {
   emojiTapback: 8,
   /** Edited after sending. */
   edited: 9,
+  /** Three messages sharing one second, in a chat of their own. */
+  sameSecondA: 10,
+  sameSecondB: 11,
+  sameSecondC: 12,
 } as const;
 
-export const CHAT_IDS = { direct: 1, group: 2 } as const;
+export const CHAT_IDS = { direct: 1, group: 2, sameSecond: 3 } as const;
+
+/**
+ * Milliseconds apart, so they floor to one second. A cursor that carries only
+ * whole seconds either returns the boundary row again or skips its neighbours,
+ * and both look like a working pager until a chat does this.
+ */
+export const SAME_SECOND = "2026-09-04T12:00:00Z";
 
 export const LONG_BODY = `Recovered from the blob. ${"pad ".repeat(80)}needle-in-a-long-body`;
 
@@ -171,6 +182,7 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   );
   chat.run(CHAT_IDS.direct, "any;-;+32486902758", 45, "+32486902758", "iMessage", "");
   chat.run(CHAT_IDS.group, "any;+;chat999", 43, "chat999", "iMessage", "Team Chat");
+  chat.run(CHAT_IDS.sameSecond, "any;-;+32400000000", 45, "+32400000000", "iMessage", "");
 
   const message = db.prepare(
     `INSERT INTO message (
@@ -230,6 +242,15 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
     appleNanos("2026-09-08T10:05:00Z"), 0, 1, 0, 0, null, null, 0, 0,
   );
 
+  // Same wall-clock second, distinguished only by ROWID.
+  const sameSecond = appleNanos(SAME_SECOND);
+  for (const id of [MESSAGE_IDS.sameSecondA, MESSAGE_IDS.sameSecondB, MESSAGE_IDS.sameSecondC]) {
+    message.run(
+      id, `GUID-SS-${id}`, null, typedstream(`tick ${id}`),
+      1, "iMessage", sameSecond, 0, 0, 0, 0, 0, null, null, 0, 0,
+    );
+  }
+
   const cmj = db.prepare(
     `INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)`,
   );
@@ -246,11 +267,15 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   for (const id of [MESSAGE_IDS.rename, MESSAGE_IDS.long, MESSAGE_IDS.emojiTapback]) {
     cmj.run(CHAT_IDS.group, id, 0);
   }
+  for (const id of [MESSAGE_IDS.sameSecondA, MESSAGE_IDS.sameSecondB, MESSAGE_IDS.sameSecondC]) {
+    cmj.run(CHAT_IDS.sameSecond, id, 0);
+  }
 
   const chj = db.prepare(`INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)`);
   chj.run(CHAT_IDS.direct, 1);
   chj.run(CHAT_IDS.group, 1);
   chj.run(CHAT_IDS.group, 2);
+  chj.run(CHAT_IDS.sameSecond, 1);
 
   db.prepare(
     `INSERT INTO attachment (ROWID, guid, filename, mime_type, transfer_name, total_bytes, is_sticker)

@@ -274,14 +274,19 @@ describe("search", () => {
     });
   });
 
-  it("expands the literal ~ in an attachment path", () => {
+  it("resolves the literal ~ against the store's own attachments directory", () => {
+    // Not by stripping "/Library/Messages" off the root: an explicit --db need
+    // not live under it, and the strip would silently no-op and invent a
+    // Library/Messages path under the fixture directory.
     withIndex((index, store) => {
       const result = searchMessages(index, { withAttachments: true, limit: 10 }, { store });
       const path = result.messages[0].attachments[0].path ?? "";
       assert.doesNotMatch(path, /^~/);
-      assert.match(path, /Library\/Messages\/Attachments\/aa\/00\/ATT-1\/photo\.png$/);
+      assert.doesNotMatch(path, /Library\/Messages/);
+      assert.equal(path, join(store!.attachmentsDir, "aa/00/ATT-1/photo.png"));
     });
   });
+
 
   it("filters by direction, service and sender", () => {
     withIndex((index, store) => {
@@ -406,11 +411,130 @@ describe("conversation", () => {
   });
 });
 
+describe("date bounds across both scales", () => {
+  const bound = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+  const ANCIENT = "Sent on the old scale"; // stored on the pre-10.13 seconds scale
+
+  it("includes a seconds-scale row that is genuinely after the bound", () => {
+    // Regression: bounds were compared against the raw nanosecond column, so a
+    // 2012 message stored in seconds fell below every modern bound and was
+    // silently dropped from a range that does contain it.
+    withIndex((index, store) => {
+      const result = searchMessages(index, { after: bound("2005-01-01T00:00:00Z"), limit: 50 }, { store });
+      assert.ok(result.messages.some((row) => row.text === ANCIENT));
+    });
+  });
+
+  it("excludes a seconds-scale row that is genuinely before the bound", () => {
+    withIndex((index, store) => {
+      const result = searchMessages(index, { before: bound("2005-01-01T00:00:00Z"), limit: 50 }, { store });
+      assert.ok(!result.messages.some((row) => row.text === ANCIENT));
+    });
+  });
+
+  it("still bounds nanosecond-scale rows correctly", () => {
+    withIndex((index, store) => {
+      const after = bound("2026-09-05T00:00:00Z");
+      const result = searchMessages(index, { after, limit: 50 }, { store });
+      assert.ok(result.count > 0);
+      assert.ok(result.messages.every((row) => Date.parse(row.date ?? "") >= after * 1000));
+      assert.ok(!result.messages.some((row) => row.text === ANCIENT));
+    });
+  });
+
+  it("keeps a dateless row out of every range", () => {
+    withIndex((index, store) => {
+      const wide = searchMessages(
+        index,
+        { after: bound("1990-01-01T00:00:00Z"), before: bound("2100-01-01T00:00:00Z"), limit: 50 },
+        { store },
+      );
+      assert.ok(wide.messages.every((row) => row.date !== null));
+    });
+  });
+});
+
+describe("scan accounting", () => {
+  it("reports exhausted only when every candidate was examined", () => {
+    withIndex((index, store) => {
+      const all = searchMessages(index, { text: "definitely-not-present" }, { store });
+      assert.equal(all.exhausted, true);
+      assert.equal(all.scanTruncated, false);
+
+      // Filling the limit is also stopping early — scanTruncated stays false,
+      // so it alone cannot answer "was that the whole archive?".
+      const capped = searchMessages(index, { limit: 1 }, { store });
+      assert.equal(capped.count, 1);
+      assert.equal(capped.scanTruncated, false);
+      assert.equal(capped.exhausted, false);
+    });
+  });
+});
+
+describe("conversation paging", () => {
+  it("hands back a cursor only while older messages remain", () => {
+    withIndex((index, store) => {
+      const page = getConversation(index, CHAT_IDS.sameSecond, { limit: 2, store });
+      assert.equal(page.count, 2);
+      assert.notEqual(page.nextCursor, null);
+
+      const whole = getConversation(index, CHAT_IDS.sameSecond, { limit: 50, store });
+      assert.equal(whole.count, 3);
+      assert.equal(whole.nextCursor, null);
+    });
+  });
+
+  it("pages through messages sharing one second without repeating or skipping", () => {
+    // Regression: the cursor was a whole-second timestamp compared inclusively,
+    // so the boundary row came back on every page and its neighbours in the same
+    // second were never reached — a pager that could not advance.
+    withIndex((index, store) => {
+      const seen: number[] = [];
+      let cursor: { before: string; beforeId: number } | null = null;
+      for (let page = 0; page < 5; page++) {
+        const result: ReturnType<typeof getConversation> = getConversation(index, CHAT_IDS.sameSecond, {
+          limit: 1,
+          before: cursor === null ? undefined : Date.parse(cursor.before) / 1000,
+          beforeId: cursor?.beforeId,
+          store,
+        });
+        if (result.count === 0) {
+          break;
+        }
+        seen.push(...result.messages.map((row) => row.id));
+        cursor = result.nextCursor;
+        if (cursor === null) {
+          break;
+        }
+      }
+      assert.deepEqual(
+        [...seen].sort((a, b) => a - b),
+        [MESSAGE_IDS.sameSecondA, MESSAGE_IDS.sameSecondB, MESSAGE_IDS.sameSecondC],
+      );
+      assert.equal(new Set(seen).size, seen.length, "a message was returned on two pages");
+    });
+  });
+
+  it("treats the cursor as exclusive", () => {
+    withIndex((index, store) => {
+      const first = getConversation(index, CHAT_IDS.sameSecond, { limit: 1, store });
+      const cursor = first.nextCursor!;
+      const next = getConversation(index, CHAT_IDS.sameSecond, {
+        limit: 1,
+        before: Date.parse(cursor.before) / 1000,
+        beforeId: cursor.beforeId,
+        store,
+      });
+      assert.notEqual(next.messages[0].id, first.messages[0].id);
+    });
+  });
+});
+
 describe("chats and handles", () => {
   it("lists chats most recently active first, with participants", () => {
     withIndex((index) => {
       const result = listChats(index, {});
-      assert.equal(result.count, 2);
+      assert.equal(result.count, 3);
       // The direct chat holds the fixture's newest message, so it sorts first.
       assert.equal(result.chats[0].id, CHAT_IDS.direct);
       assert.equal(result.chats[0].messageCount, 6);
@@ -439,7 +563,7 @@ describe("chats and handles", () => {
     withIndex((index) => {
       const result = listHandles(index, {});
       assert.equal(result.handles[0].handle, "+32486902758");
-      assert.equal(result.handles[0].chatCount, 2);
+      assert.equal(result.handles[0].chatCount, 3);
     });
   });
 });

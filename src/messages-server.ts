@@ -11,6 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { parseDateInput } from "./format.ts";
+import { parseInstant } from "./messages/format.ts";
 import {
   getConversation,
   listChats,
@@ -67,8 +68,9 @@ export function createMessagesServer(
       description:
         "Read-only search of the Messages store on this Mac, across iMessage, SMS and RCS. " +
         "Most messages keep their body in an encoded blob rather than a text column, so matching " +
-        "happens after decoding — a text search is therefore a scan, and `scanned`/`scanTruncated` " +
-        "report how far it got. A zero-result search means not found locally. Bodies come back as " +
+        "happens after decoding — a text search is therefore a scan. `exhausted` says whether every " +
+        "candidate was examined; a short or empty result with exhausted:false means the scan stopped, " +
+        "not that nothing more exists. A zero-result search means not found locally. Bodies come back as " +
         "snippets; use get_conversation for full text. Reactions and system events are excluded " +
         "unless asked for. Results are capped.",
       inputSchema: {
@@ -118,14 +120,21 @@ export function createMessagesServer(
     {
       title: "Get Conversation",
       description:
-        "Read-only transcript of one chat, oldest first, with full message bodies. Page backwards " +
-        "with before, using the date of the earliest row returned. Capped.",
+        "Read-only transcript of one chat, oldest first, with full message bodies. To page " +
+        "backwards, pass the returned nextCursor straight back as before/beforeId; nextCursor is " +
+        "null once the chat's first message is in the page. Capped.",
       inputSchema: {
         chatId: z.number().int().positive().describe("chat.ROWID, as returned by list_chats"),
         before: z
           .string()
           .optional()
-          .describe("Return messages older than this timestamp — page backwards through a long chat"),
+          .describe("Exclusive upper bound from nextCursor.before — messages strictly older than this"),
+        beforeId: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("nextCursor.beforeId — breaks the tie between messages sharing a timestamp"),
         maxChars: z.number().int().min(1).max(20000).optional().describe("Truncate each body to this length"),
         includeReactions: z.boolean().optional(),
         includeSystemEvents: z.boolean().optional(),
@@ -137,7 +146,8 @@ export function createMessagesServer(
       withSession((session) =>
         getConversation(session.index, args.chatId, {
           limit: args.limit ?? MCP_DEFAULT_LIMIT,
-          before: args.before ? parseDateInput(args.before) : undefined,
+          before: args.before ? parseInstant(args.before) : undefined,
+          beforeId: args.beforeId,
           maxChars: args.maxChars,
           includeReactions: args.includeReactions,
           includeSystemEvents: args.includeSystemEvents,

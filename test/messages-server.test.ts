@@ -116,6 +116,39 @@ describe("MCP server", () => {
     }
   });
 
+  it("round-trips the pagination cursor it advertises", async () => {
+    // The tool description tells a caller to pass nextCursor straight back, so
+    // that exact round trip has to work over the protocol, not just in-process.
+    const client = await connectClient();
+    try {
+      const first = payload(await client.call("get_conversation", { chatId: CHAT_IDS.sameSecond, limit: 1 }));
+      assert.notEqual(first.nextCursor, null);
+      const second = payload(await client.call("get_conversation", {
+        chatId: CHAT_IDS.sameSecond,
+        limit: 1,
+        before: first.nextCursor.before,
+        beforeId: first.nextCursor.beforeId,
+      }));
+      assert.equal(second.count, 1);
+      assert.notEqual(second.messages[0].id, first.messages[0].id);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("reports whether a search examined every candidate", async () => {
+    const client = await connectClient();
+    try {
+      const exhausted = payload(await client.call("search_messages", { text: "definitely-not-present" }));
+      assert.equal(exhausted.count, 0);
+      assert.equal(exhausted.exhausted, true);
+      const capped = payload(await client.call("search_messages", { limit: 1 }));
+      assert.equal(capped.exhausted, false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("caps the limit at the advertised maximum", async () => {
     const client = await connectClient();
     try {

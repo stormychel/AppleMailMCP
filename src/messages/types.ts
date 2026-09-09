@@ -84,9 +84,14 @@ export type MessageQuery = {
   /** Substring match against chat name, identifier or a participant handle. */
   chat?: string;
   chatId?: number;
-  /** Apple nanosecond bounds are derived from these unix seconds. */
+  /** Unix seconds; compared on whichever scale each row uses. */
   after?: number;
   before?: number;
+  /**
+   * Keyset cursor for paging backwards: rows strictly older than this point,
+   * with `id` breaking the tie between messages sharing a timestamp.
+   */
+  cursor?: { appleSeconds: number; id?: number };
   isFromMe?: boolean;
   service?: string;
   withAttachments?: boolean;

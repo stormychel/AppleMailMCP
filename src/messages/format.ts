@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 09/09/2026.
 //
 
-import { epochToIso } from "../format.ts";
+import { epochToIso, parseDateInput } from "../format.ts";
 import { APPLE_EPOCH_OFFSET } from "../calendar/format.ts";
 import type { ClassicReaction, ReactionRow } from "./types.ts";
 
@@ -38,14 +38,33 @@ export function appleDateToIso(value: number | null | undefined): string | null 
   return epochToIso(appleDateToUnix(value));
 }
 
-/**
- * Bounds are compared against the raw column, so they have to be expressed in
- * the same nanoseconds the modern store uses. A store still on the seconds
- * scale would need the other form; that is accepted as a limitation rather than
- * papered over, because comparing both scales in one query means scanning.
- */
+export function unixToAppleSeconds(unixSeconds: number): number {
+  return unixSeconds - APPLE_EPOCH_OFFSET;
+}
+
 export function unixToAppleNanoseconds(unixSeconds: number): number {
-  return (unixSeconds - APPLE_EPOCH_OFFSET) * 1e9;
+  return unixToAppleSeconds(unixSeconds) * 1e9;
+}
+
+/**
+ * Keeps sub-second precision, which `parseDateInput` deliberately discards.
+ * A conversation cursor needs it: several messages can share a second, and a
+ * cursor floored to that second either repeats them or skips them.
+ *
+ * The all-digit forms (`YYYYMMDD`, a unix epoch) have no sub-second part to
+ * preserve, so they are handed to the shared parser rather than reimplemented —
+ * including its guard against reading a compact date as an epoch.
+ */
+export function parseInstant(value: string): number {
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return parseDateInput(trimmed);
+  }
+  const parsed = Date.parse(trimmed);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`Invalid date: ${value} (use ISO-8601, e.g. 2024-01-01T12:00:00.500Z)`);
+  }
+  return parsed / 1000;
 }
 
 const CLASSIC_REACTIONS: readonly ClassicReaction[] = [

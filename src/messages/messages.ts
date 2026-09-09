@@ -10,11 +10,13 @@ import { DEFAULT_LIMIT, MAX_LIMIT, type ReadOnlyIndex } from "../db.ts";
 import { clampLimit, likeContains } from "../format.ts";
 import {
   appleDateToIso,
+  appleDateToUnix,
   GROUP_CHAT_STYLE,
   isReactionType,
   resolveReaction,
   systemEventLabel,
   unixToAppleNanoseconds,
+  unixToAppleSeconds,
 } from "./format.ts";
 import { isPlaceholderOnly, messageText } from "./typedstream.ts";
 import type {
@@ -60,6 +62,30 @@ function appleSeconds(column: string): string {
   return `CASE WHEN ABS(${column}) > 1e12 THEN ${column} / 1000000000.0 ELSE ${column} * 1.0 END`;
 }
 
+/**
+ * A range bound has to be stated on both date scales, because which one a row
+ * uses is a property of the row (see ./format.ts). Comparing a nanosecond bound
+ * against a seconds-scale row is wrong in both directions: `after` drops a 2012
+ * message that does match, and `before` admits one that does not.
+ *
+ * Each disjunct keeps a bare `m.date <op> ?` term so `message_idx_date` stays
+ * usable for it; the ABS() test only narrows which rows the branch owns. A row
+ * with no date at all (0) cannot satisfy a range and is excluded outright,
+ * rather than comparing as the year 2001.
+ */
+function dateBound(comparison: ">=" | "<=", unixSeconds: number): {
+  sql: string;
+  params: unknown[];
+} {
+  return {
+    sql:
+      `(m.date != 0 AND (` +
+      `(ABS(m.date) > 1e12 AND m.date ${comparison} ?)` +
+      ` OR (ABS(m.date) <= 1e12 AND m.date ${comparison} ?)))`,
+    params: [unixToAppleNanoseconds(unixSeconds), unixToAppleSeconds(unixSeconds)],
+  };
+}
+
 type RawMessage = {
   id: number;
   guid: string | null;
@@ -87,8 +113,15 @@ export type SearchResult = {
   count: number;
   limit: number;
   scanned: number;
-  /** True when MAX_SCAN was hit before the archive ran out. */
+  /** True when MAX_SCAN was hit before the candidate set ran out. */
   scanTruncated: boolean;
+  /**
+   * True only when every candidate row was examined. `scanTruncated: false` on
+   * its own does not mean this — a search that filled its limit also stopped
+   * early — so the one question a caller actually has ("is a zero or short
+   * result the whole answer?") is answered directly rather than inferred.
+   */
+  exhausted: boolean;
   note: string;
   source: "local";
   snapshot: boolean;
@@ -108,6 +141,7 @@ export function searchMessages(
   const collected: MessageRow[] = [];
   let scanned = 0;
   let scanTruncated = false;
+  let stoppedEarly = false;
 
   for (const raw of index.iterate<RawMessage>(sql, params)) {
     scanned++;
@@ -118,16 +152,19 @@ export function searchMessages(
     if (needle !== undefined && !(row.text ?? "").toLowerCase().includes(needle)) {
       if (scanned >= MAX_SCAN) {
         scanTruncated = true;
+        stoppedEarly = true;
         break;
       }
       continue;
     }
     collected.push(applySnippet(row, SNIPPET_CHARS));
     if (collected.length >= limit) {
+      stoppedEarly = true;
       break;
     }
     if (scanned >= MAX_SCAN) {
       scanTruncated = true;
+      stoppedEarly = true;
       break;
     }
   }
@@ -141,6 +178,7 @@ export function searchMessages(
     limit,
     scanned,
     scanTruncated,
+    exhausted: !stoppedEarly,
     note: collected.length === 0 ? NOT_FOUND_LOCALLY : LOCAL_ONLY_NOTE,
     source: "local",
     snapshot: index.openedViaSnapshot,
@@ -154,6 +192,15 @@ export type ConversationResult = {
   limit: number;
   note: string;
   snapshot: boolean;
+  /**
+   * Pass straight back as `before`/`beforeId` for the previous page. Null when
+   * the chat's first message is already in this page. Handing the caller the
+   * cursor beats documenting how to build one: a cursor derived from a
+   * whole-second timestamp either repeats the boundary row or skips its
+   * neighbours, and both look like a working pager until a chat has two
+   * messages in the same second.
+   */
+  nextCursor: { before: string; beforeId: number } | null;
   messages: MessageRow[];
 };
 
@@ -168,7 +215,10 @@ export function getConversation(
   chatId: number,
   options: {
     limit?: number;
+    /** Unix seconds, fractional. Exclusive: rows strictly older than this. */
     before?: number;
+    /** ROWID of the cursor row, so messages sharing its timestamp are not skipped. */
+    beforeId?: number;
     maxChars?: number;
     includeReactions?: boolean;
     includeSystemEvents?: boolean;
@@ -181,28 +231,39 @@ export function getConversation(
     throw new Error(`No chat with ROWID ${chatId}. Use list_chats to find one.`);
   }
 
+  // One more than asked for, purely to learn whether an older page exists —
+  // the extra row is dropped rather than returned.
   const { sql, params } = buildMessageSql(
     {
       chatId,
-      before: options.before,
+      cursor:
+        options.before === undefined
+          ? undefined
+          : { appleSeconds: unixToAppleSeconds(options.before), id: options.beforeId },
       includeReactions: options.includeReactions,
       includeSystemEvents: options.includeSystemEvents,
     },
-    limit,
+    limit + 1,
   );
   const store = options.store ?? null;
-  const rows = index
-    .all<RawMessage>(sql, params)
+  const raws = index.all<RawMessage>(sql, params);
+  const hasOlder = raws.length > limit;
+  const rows = raws
+    .slice(0, limit)
     .map((raw) => applySnippet(toMessageRow(raw, store), options.maxChars))
     .reverse();
   attachRows(index, rows, store);
 
+  // rows are oldest-first, so the cursor is the first of them.
+  const oldest = rows[0];
   return {
     chat,
     count: rows.length,
     limit,
     note: LOCAL_ONLY_NOTE,
     snapshot: index.openedViaSnapshot,
+    nextCursor:
+      hasOlder && oldest?.date != null ? { before: oldest.date, beforeId: oldest.id } : null,
     messages: rows,
   };
 }
@@ -391,12 +452,26 @@ function buildMessageSql(
     params.push(likeContains(query.from));
   }
   if (query.after !== undefined) {
-    where.push("m.date >= ?");
-    params.push(unixToAppleNanoseconds(query.after));
+    const bound = dateBound(">=", query.after);
+    where.push(bound.sql);
+    params.push(...bound.params);
   }
   if (query.before !== undefined) {
-    where.push("m.date <= ?");
-    params.push(unixToAppleNanoseconds(query.before));
+    const bound = dateBound("<=", query.before);
+    where.push(bound.sql);
+    params.push(...bound.params);
+  }
+  if (query.cursor !== undefined) {
+    // Keyset cursor: strictly older than the cursor row, with ROWID breaking
+    // the tie between messages that share a timestamp.
+    const scaled = appleSeconds("m.date");
+    if (query.cursor.id === undefined) {
+      where.push(`${scaled} < ?`);
+      params.push(query.cursor.appleSeconds);
+    } else {
+      where.push(`(${scaled} < ? OR (${scaled} = ? AND m.ROWID < ?))`);
+      params.push(query.cursor.appleSeconds, query.cursor.appleSeconds, query.cursor.id);
+    }
   }
   if (query.isFromMe !== undefined) {
     where.push("m.is_from_me = ?");
@@ -460,7 +535,11 @@ function buildMessageSql(
     LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
     LEFT JOIN chat c ON c.ROWID = cmj.chat_id
     ${whereSql}
-    ORDER BY m.date DESC
+    -- ROWID breaks the tie deterministically. Without it, rows sharing a
+    -- timestamp come back in ascending ROWID order, which is the opposite of
+    -- the direction the keyset cursor pages in — the cursor then asks for rows
+    -- older than the oldest one already returned and a pager stalls.
+    ORDER BY m.date DESC, m.ROWID DESC
     ${limitSql}
   `;
 
@@ -581,10 +660,16 @@ function attachRows(
 }
 
 /**
- * `attachment.filename` is stored with a literal `~`, which no consumer can open
- * as-is. Expanded against the store root rather than the current user's home, so
- * a fixture or an explicit --db resolves against its own tree.
+ * `attachment.filename` is stored with a literal `~`, which no consumer can
+ * open. It is resolved against the store's own attachments directory rather
+ * than by reconstructing a home from the root: an explicit `--db` need not sit
+ * under `Library/Messages` at all, and string-replacing that suffix off a path
+ * like `/tmp/export` silently no-ops, yielding
+ * `/tmp/export/Library/Messages/Attachments/...` for a file that is really at
+ * `/tmp/export/Attachments/...`.
  */
+const ATTACHMENTS_SEGMENT = "/Attachments/";
+
 function resolveAttachmentPath(
   filename: string | null,
   store: MessagesStore | null,
@@ -592,14 +677,13 @@ function resolveAttachmentPath(
   if (filename === null || filename === "") {
     return null;
   }
-  if (!filename.startsWith("~/")) {
+  if (store === null || !filename.startsWith("~/")) {
     return filename;
   }
-  if (store === null) {
+  const at = filename.indexOf(ATTACHMENTS_SEGMENT);
+  if (at < 0) {
+    // Not the shape this store writes; expanding it would be a guess.
     return filename;
   }
-  // The stored path is ~/Library/Messages/Attachments/...; the store knows where
-  // that Library actually is.
-  const home = store.root.replace(/\/Library\/Messages$/, "");
-  return join(home, filename.slice(2));
+  return join(store.attachmentsDir, filename.slice(at + ATTACHMENTS_SEGMENT.length));
 }
