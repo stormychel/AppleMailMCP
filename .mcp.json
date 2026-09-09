@@ -13,6 +13,13 @@
         "src/calendar-server.ts"
       ],
       "cwd": "/Users/michelstorms/Source/AppleMailMCP"
+    },
+    "applemessages": {
+      "command": "node",
+      "args": [
+        "src/messages-server.ts"
+      ],
+      "cwd": "/Users/michelstorms/Source/AppleMailMCP"
     }
   }
 }

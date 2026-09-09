@@ -61,6 +61,17 @@ export class ReadOnlyIndex {
     return this.#db.prepare(sql).get(...params) as T | undefined;
   }
 
+  /**
+   * Streams rows so a caller can stop early. Messages needs it: the message
+   * body usually lives in an `attributedBody` blob, so matching text means
+   * decoding in JS rather than in SQL, and `all()` would materialise every
+   * candidate blob in the archive to return twenty rows.
+   */
+  *iterate<T>(sql: string, params: unknown[] = []): IterableIterator<T> {
+    assertSelect(sql);
+    yield* this.#db.prepare(sql).iterate(...params) as IterableIterator<T>;
+  }
+
   close(): void {
     // The snapshot is a full clone of the index; if close() throws it must
     // still be removed, or every failing call leaks one under tmpdir.

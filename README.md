@@ -6,13 +6,15 @@ Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLi
 
 **Calendar ships alongside it** as a second server (`applecalendar`) over the same snapshot machinery: read events from the local store, and create one through Calendar.app behind a gate that defaults off. See [Calendar](#calendar).
 
+**Messages ships as a third** (`applemessages`) over `chat.db`, read-only with no write path at all. Its own wedge is a decoder: 96% of messages keep their body in an `attributedBody` typedstream blob rather than in a text column, so searching SQL alone reports "not found" for almost the entire archive. See [Messages](#messages).
+
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
 ## Requirements
 
-- **macOS** with Apple Mail configured
+- **macOS** with Apple Mail configured (Calendar and Messages likewise, for those servers)
 - **Node `^24.12.0 || >=25.1.0`** — `node:sqlite`'s `setAuthorizer` landed in 24.10 and `enableDefensive` in 24.12/25.1, and both are load-bearing for the read-only guarantee. Nothing is compiled; TypeScript runs directly on Node's native type stripping.
-- **Full Disk Access** for whatever process spawns the server (see [Claude Code / MCP](#claude-code--mcp))
+- **Full Disk Access** for whatever process spawns the server (see [Claude Code / MCP](#claude-code--mcp)). `chat.db` is TCC-protected even for the user who owns it
 
 ---
 
@@ -221,11 +223,78 @@ node src/calendar-cli.ts mcp        # stdio MCP server
 
 ---
 
+## Messages
+
+A third MCP server, `applemessages`, over `~/Library/Messages/chat.db` and behind the same snapshot machinery. **Read-only, with no write path at all** — not a gated one. Sending a text is materially less undoable than adding a calendar event: there is no dry run that means anything, no recall, and the recipient is a person rather than your own database. That gate can be added later; it is deliberately not here yet, and `tools/list` carries no verb that could be mistaken for one.
+
+### Verified groundwork
+
+Confirmed on macOS 26.6 / Darwin 25.6.0 on 2026-09-09. Counts are a snapshot of that day.
+
+| Fact | Value |
+|---|---|
+| Store | `~/Library/Messages/chat.db` (93 MB) |
+| Sidecars | `-wal` 4.1 MB, `-shm` 32 KB — imagent writes continuously |
+| Messages | 42,385 |
+| Chats | 567 — 163 group (`style = 43`), 404 one-to-one (`style = 45`) |
+| Handles | 495 |
+| Attachments | 6,865 |
+| Services | iMessage (193 chats), SMS (350), RCS (24) |
+| `deleted_messages` | empty |
+
+**The message body is usually not in `message.text`.** Only **1,514 of 42,385** rows carry usable text; the other **40,456** keep theirs in `attributedBody`, an NSArchiver **typedstream** blob. A server that searches `text` alone answers "not found" for **96%** of the archive — the confident-empty-answer failure this project exists to avoid — so decoding that blob is load-bearing rather than a refinement.
+
+**SQL cannot substitute for decoding it.** `attributedBody LIKE '%macbook%'` matches **1** of the **82** rows that actually contain the word, because the framing bytes sit between the declared length and the characters. Decoding all 42,392 rows takes **43ms**, so the correct path is also the fast one; matching happens in JS after decoding.
+
+The decoder is validated against ground truth rather than by inspection: the 1,514 rows carrying *both* `text` and `attributedBody` give a known-answer set, and it reproduces **1,514 of 1,514 exactly**. Across the 40,456 text-less rows it decodes **100%**, recovering 37,239 real bodies (the remaining 3,217 are attachment-only), and leaks an attribute name (`__kIMFileTransferGUIDAttributeName` and friends) in **zero** cases. Only the message string is extracted — full attribute runs would mean a complete object graph, and those attribute names are exactly what must not reach a search result.
+
+**Dates are nanoseconds since 2001-01-01, and exceed 2^53.** `node:sqlite` refuses to narrow such an integer to a JavaScript number and throws rather than lose precision, so the scale is divided down **in SQL** before the value is ever bound. macOS 10.12 and earlier wrote *seconds* on the same epoch, and a migrated store carries both, so the scale is decided per value: a seconds value large enough to pass as nanoseconds would be the year 25146, and the converse would be 1970. Range bounds stay on the raw column so `message_idx_date` is still usable.
+
+**Reactions are messages.** `associated_message_type` 2000–2005 add a classic tapback, 3000–3005 remove the same one in the same order, 2006/3006 are the emoji tapbacks macOS 14 added, and 1000 is a sticker stuck onto a message — 14,412 rows in total, every one of which would otherwise show up in a search as "Laughed at …". They are excluded by default. `associated_message_guid` is prefixed with the part the reaction landed on (`p:0/<guid>`, `bp:<guid>`); the prefix is stripped so the value joins against `message.guid`. Types **2007** and **4000** also occur and are not tapbacks this code understands, so they return no reaction rather than being reported as a neighbouring one.
+
+**`item_type` marks rows that are chat events, not messages** — 327 of them, also excluded by default. Only what this store establishes is named: `item_type = 2` was confirmed by reading `group_title`, which holds the new name, and `item_type = 1` splits cleanly on `group_action_type` 0/1 across 142 rows ("participant added" was verified in context — the row is immediately followed by "Welkom Jaden"). Types 4 and 6 appear with `text`, `group_title` and `group_action_type` all empty, so there is nothing here to say what they mean; they are labelled `chat event (item_type N)` rather than guessed at.
+
+**Attachment paths are stored with a literal `~`**, which no consumer can open, and are expanded against the store root. The file itself is never read — only its name, type and size are reported.
+
+### A text search is a scan, and says so
+
+Because matching happens after decoding, a text query cannot be resolved by an index. The scan is ordered newest-first and stops as soon as the limit is met, so a search for a recent message is cheap: `--text macbook --limit 3` examines 1,885 rows and returns in 238ms including the APFS clone. An unmatched query walks the candidate set — 27,786 rows in 606ms — and reports `scanned` plus `scanTruncated` on every call, so "no more matches" is distinguishable from "stopped looking". The ceiling is 60,000 rows.
+
+Bodies are matched in full and *then* trimmed to a 280-character snippet. Trimming first would make anything past that offset unfindable, which is the same failure as not decoding the blob at all; `get_conversation` returns full text.
+
+### CLI
+
+```sh
+node src/messages-cli.ts list-chats
+node src/messages-cli.ts list-handles --query 32486
+node src/messages-cli.ts search --text macbook --limit 5
+node src/messages-cli.ts search --chat "Team Chat" --after 20260901 --from-me
+node src/messages-cli.ts conversation --chat-id 393 --limit 40
+node src/messages-cli.ts mcp        # stdio MCP server
+```
+
+`--db` points at a fixture. Without it the live store is copied to a temp snapshot first; SQLite never opens `~/Library/Messages`.
+
+### Tools
+
+All read-only. No send, reply, tapback or delete verb exists — see above.
+
+| Tool | Arguments |
+|---|---|
+| `search_messages` | `text`, `from`, `chat`, `chatId`, `after`, `before`, `isFromMe`, `service`, `withAttachments`, `includeReactions`, `includeSystemEvents`, `limit` (default 20, cap 50) |
+| `get_conversation` | `chatId`, `before` (pages backwards), `maxChars`, `includeReactions`, `includeSystemEvents`, `limit` — full bodies, oldest first |
+| `list_chats` | `query` (name, identifier or participant handle), `limit` |
+| `list_handles` | `query`, `limit` — handles are canonicalised to E.164, so search the trailing digits |
+
+A row whose body came out of the blob is marked `decoded: true`, so a caller can tell what the `text` column alone would have returned.
+
+---
+
 ## Design rules
 
-**Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`, until Stage 4's lands and absorbs it.
+**Read-only until proven.** Stages 1–3 physically cannot mutate mail. Write verbs arrive in Stage 4 behind a config flag that defaults off. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`, until Stage 4's lands and absorbs it. Messages has no write path and therefore no switch — sending is the least reversible act in this repo, and an unimplemented verb cannot be misconfigured.
 
-**SQLite never opens a live store.** Mail.app owns the envelope index and CalendarAgent owns `Calendar.sqlitedb` and writes to it continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
+**SQLite never opens a live store.** Mail.app owns the envelope index, CalendarAgent owns `Calendar.sqlitedb`, imagent owns `chat.db`, and all three are written continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
 
 **A snapshot must be consistent or refused.** The database and its `-wal` are cloned as two operations, so a checkpoint in between can pair an old main image with a WAL describing pages it has never seen — which replays into structurally valid B-trees and would return silently wrong rows. The clone is bracketed by a fingerprint (size, mtime, ctime, inode of index/`-wal`/`-shm`) and retried if anything moved. `PRAGMA quick_check` is deliberately *not* used: it costs 374ms on a 52MB store with a fresh session per tool call, and it passes on exactly the corruption that matters.
 
@@ -285,13 +354,14 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 ```sh
 claude mcp add applemail -s user -- node ~/.local/share/applemail/current/src/server.ts
 claude mcp add applecalendar -s user -- node ~/.local/share/applemail/current/src/calendar-server.ts
+claude mcp add applemessages -s user -- node ~/.local/share/applemail/current/src/messages-server.ts
 ```
 
 To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools.
 
 `-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
 
-**Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f src/server.ts` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.
+**Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f 'src/(server|calendar-server|messages-server)\.ts'` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.
 
 For development, point a project-scoped registration at the working tree instead — the repo ships a `.mcp.json` for exactly that, so running `claude` from inside this directory uses live source while the user-scoped registration stays on the deployed copy.
 
@@ -317,7 +387,7 @@ Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC
 
 Writes are blocked by four layers. They are not equivalent, and the distinction matters:
 
-1. **The live store is cloned**; SQLite is never pointed at `~/Library/Mail` or at the Calendar group container. This protects the user's data specifically — it does not stop SQLite writing to the private snapshot.
+1. **The live store is cloned**; SQLite is never pointed at `~/Library/Mail`, at the Calendar group container, or at `~/Library/Messages` (the `Attachments` tree included). This protects the user's data specifically — it does not stop SQLite writing to the private snapshot.
 2. `mode=ro` in the connection URI
 3. `readOnly: true` on the `DatabaseSync` handle
 4. A SQLite authorizer allowing only `SELECT`, `READ`, `FUNCTION` and `RECURSIVE`, plus a wrapper that rejects any statement not starting with `SELECT`
@@ -327,6 +397,8 @@ Layers 2–4 are what make the connection itself read-only; layer 1 is what make
 Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns are escaped with an explicit `ESCAPE` clause. No tool accepts a filesystem path or SQL text.
 
 Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window. Calendar reads are capped the same way.
+
+Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth.
 
 Calendar's one write verb is outside these layers by construction: it never touches SQLite, it is unregistered unless `APPLECAL_ENABLE_WRITE=1`, it only ever adds an event (nothing existing is modified or deleted), and it cannot invite anyone.
 
@@ -343,17 +415,22 @@ Calendar's one write verb is outside these layers by construction: it never touc
 - **Times inside a daylight-saving transition are refused**, not guessed: a time the clocks skip does not exist, and one they repeat cannot be said unambiguously through AppleScript's wall-clock components. Sub-hour shifts (Lord Howe Island) are detected too.
 - **`create_event` works to the minute.** A start carrying non-zero seconds is refused rather than quietly rounded.
 - **Reminders share `Calendar.sqlitedb`** as a different entity type and are deliberately not surfaced.
+- **A Messages text search cannot use an index.** Matching happens after decoding `attributedBody`, so a text query scans (newest-first, early exit on the limit, ceiling 60,000 rows). `scanned` and `scanTruncated` are reported on every call so a zero result is never mistaken for an exhausted archive.
+- **Messages date bounds assume the nanosecond scale.** They are compared against the raw column so the index stays usable; a store still entirely on the pre-10.13 seconds scale would need the other form. Decoding output handles both scales.
+- **Only the message string is decoded from `attributedBody`**, not its attribute runs — so mentions, link previews and formatting ranges are not surfaced. `payload_data` (rich links, app messages) is not parsed at all.
+- **`item_type` 4 and 6 are not interpreted.** Nothing on the development store establishes what they mean, so they are reported as `chat event (item_type N)` rather than guessed at. Types 2007 and 4000 of `associated_message_type` are likewise left unmapped.
+- **Messages has no write path.** No send, reply, tapback, or delete — not even behind a flag.
 
 ## Development
 
 ```sh
-npm test        # 109 tests, synthetic fixtures only — never touches ~/Library/Mail or Calendar
+npm test        # 168 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar or Messages
 ```
 
-Tests build a synthetic envelope index, `.emlx` tree and `Calendar.sqlitedb`. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
+Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb` and `chat.db`. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). 109 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. 168 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
