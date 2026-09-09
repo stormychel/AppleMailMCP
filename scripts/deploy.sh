@@ -22,6 +22,7 @@ CURRENT="$ROOT/current"
 KEEP="${APPLEMAIL_KEEP_RELEASES:-5}"
 SERVER_REL="src/server.ts"
 CALENDAR_SERVER_REL="src/calendar-server.ts"
+MESSAGES_SERVER_REL="src/messages-server.ts"
 
 REF="origin/main"
 SKIP_TESTS=0
@@ -123,7 +124,7 @@ case "$ACTION" in
       printf 'BEHIND — run scripts/deploy.sh to publish %s\n' "$remote"
       git -C "$REPO" log --oneline "$live..$REF" 2>/dev/null | sed 's/^/  /' || true
     fi
-    for server in applemail applecalendar; do
+    for server in applemail applecalendar applemessages; do
       registered="$(SERVER_NAME="$server" node -e 'try{const d=require(require("os").homedir()+"/.claude.json");const s=(d.mcpServers||{})[process.env.SERVER_NAME];process.stdout.write(s?(s.args||[]).join(" "):"(not registered)")}catch(e){process.stdout.write("(unreadable)")}' 2>/dev/null || echo "(unreadable)")"
       printf 'claude runs %-14s %s\n' "$server:" "$registered"
       case "$registered" in
@@ -140,6 +141,7 @@ case "$ACTION" in
   register)
     printf 'claude mcp add applemail -s user -- node %s/%s\n' "$CURRENT" "$SERVER_REL"
     printf 'claude mcp add applecalendar -s user -- node %s/%s\n' "$CURRENT" "$CALENDAR_SERVER_REL"
+    printf 'claude mcp add applemessages -s user -- node %s/%s\n' "$CURRENT" "$MESSAGES_SERVER_REL"
     printf '\n(remove the old registrations first: claude mcp remove applemail -s user)\n'
     printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     exit 0
@@ -161,7 +163,7 @@ case "$ACTION" in
     [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
-    say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'"
+    say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'; pkill -f '$MESSAGES_SERVER_REL'"
     exit 0
     ;;
 esac
@@ -238,12 +240,12 @@ fi
 
 # A real MCP handshake against each staged server. Tests exercise the modules;
 # this proves the things Claude actually spawns start and answer — and that the
-# tool surface is the one this release claims. The mail server must still carry
-# no write verb at all; the calendar server must not grow one unless the deploy
-# was told to enable it, which it is not.
+# tool surface is the one this release claims. The mail and messages servers must
+# still carry no write verb at all; the calendar server must not grow one unless
+# the deploy was told to enable it, which it is not.
 say "smoke-testing the MCP handshakes"
 smoke_log="$ROOT/.smoke-$$.log"
-( cd "$staging" && SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" node --input-type=module -e '
+( cd "$staging" && SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" MESSAGES_SERVER="$staging/$MESSAGES_SERVER_REL" node --input-type=module -e '
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -272,6 +274,12 @@ const checks = [
     label: "applecalendar",
     script: process.env.CALENDAR_SERVER,
     expected: ["get_event","list_calendars","search_events"],
+  },
+  {
+    // Messages has no gated verb to enable, so this list is the whole surface.
+    label: "applemessages",
+    script: process.env.MESSAGES_SERVER,
+    expected: ["get_conversation","list_chats","list_handles","search_messages"],
   },
 ];
 
@@ -315,3 +323,4 @@ printf '\ndeployed %s\n' "$sha"
 printf 'Running Claude sessions keep the old process until they restart:\n'
 printf '  pkill -f %s\n' "$SERVER_REL"
 printf '  pkill -f %s\n' "$CALENDAR_SERVER_REL"
+printf '  pkill -f %s\n' "$MESSAGES_SERVER_REL"
