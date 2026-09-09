@@ -538,7 +538,14 @@ function buildMessageSql(
     -- timestamp come back in ascending ROWID order, which is the opposite of
     -- the direction the keyset cursor pages in — the cursor then asks for rows
     -- older than the oldest one already returned and a pager stalls.
-    ORDER BY m.date IS NULL, m.date DESC, m.ROWID DESC
+    --
+    -- NULL dates need no clause of their own: SQLite treats NULL as smaller
+    -- than every value, so DESC already places them last, ordered among
+    -- themselves by the same ROWID tiebreak. Leading with an IS NULL term
+    -- instead makes the first sort key an expression, which costs the ordered
+    -- scan of message_idx_date and adds a TEMP B-TREE over the whole candidate
+    -- set - defeating the early exit a text scan depends on.
+    ORDER BY m.date DESC, m.ROWID DESC
     ${limitSql}
   `;
 
