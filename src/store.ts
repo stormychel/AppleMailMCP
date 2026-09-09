@@ -22,32 +22,73 @@ export function isInsideLiveMailStore(path: string, home: string = homedir()): b
   }
   const abs = canonicalPath(path);
   // realpath resolves symlinks but not hardlinks, and a hardlink to the live
-  // Envelope Index is the same inode under a different name. Only reachable
-  // via an explicit --index, but the invariant should not depend on that.
+  // Envelope Index — or to its -wal — is the same inode under a different name.
+  // Only reachable via an explicit --index, but the invariant should not depend
+  // on that.
   return sharesInodeWithLiveIndex(abs, home);
 }
 
 function sharesInodeWithLiveIndex(absolutePath: string, home: string): boolean {
   // The version directory is discovered, never assumed — V10 today, V11 next.
-  return sharesInodeWith(absolutePath, () => findMailStore(home).indexPath);
+  return sharesInodeWith(absolutePath, () => sqliteFamily(findMailStore(home).indexPath));
 }
 
 /**
- * Shared with the Calendar store guard: realpath resolves symlinks but not
- * hardlinks, and a hardlink to a live database is the same inode under a
+ * Shared by all three store guards: realpath resolves symlinks but not
+ * hardlinks, and a hardlink to a live database file is the same inode under a
  * different name.
+ *
+ * Takes the whole family rather than the main database alone. A `-wal` holds
+ * pages that have not been checkpointed yet, so it is as much a part of the
+ * live store as the file it belongs to, and the invariant is "SQLite never
+ * opens a live store", not "never opens the main file of one".
  */
-export function sharesInodeWith(absolutePath: string, liveFile: () => string): boolean {
+export function sharesInodeWith(absolutePath: string, liveFiles: () => string[]): boolean {
+  let candidate: ReturnType<typeof statSync>;
   try {
-    const candidate = statSync(absolutePath);
-    if (candidate.nlink < 2) {
-      return false;
-    }
-    const live = statSync(liveFile());
-    return candidate.dev === live.dev && candidate.ino === live.ino;
+    candidate = statSync(absolutePath);
   } catch {
     return false;
   }
+  // A hardlink raises the count on every name for the inode, this one included,
+  // so a single-link file cannot be a hardlink to anything.
+  if (candidate.nlink < 2) {
+    return false;
+  }
+
+  let live: string[];
+  try {
+    live = liveFiles();
+  } catch {
+    // Store not found: nothing to be a hardlink to.
+    return false;
+  }
+
+  for (const path of live) {
+    try {
+      const stat = statSync(path);
+      if (candidate.dev === stat.dev && candidate.ino === stat.ino) {
+        return true;
+      }
+    } catch {
+      // Sidecars are transient — a store between checkpoints has no -wal at
+      // all. One absent file must not stop the rest of the family being
+      // checked, which is why this is caught per path rather than around the
+      // loop.
+      continue;
+    }
+  }
+  return false;
+}
+
+/**
+ * A database and the sidecars SQLite keeps beside it. `-journal` is included
+ * even though all three stores run in WAL mode: the guard is about the store,
+ * not about the journal mode it happens to use today, and one unused array
+ * entry is cheaper than rediscovering this the next time one changes.
+ */
+export function sqliteFamily(dbPath: string): string[] {
+  return [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`];
 }
 
 /** True when `path` is `root` itself or lives under it, symlinks resolved. */

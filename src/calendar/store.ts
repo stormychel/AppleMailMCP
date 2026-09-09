@@ -8,7 +8,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { canonicalPath, isInsideCanonical, sharesInodeWith } from "../store.ts";
+import { canonicalPath, isInsideCanonical, sharesInodeWith, sqliteFamily } from "../store.ts";
 import type { CalendarStore } from "./types.ts";
 
 const GROUP_CONTAINER = "group.com.apple.calendar";
@@ -28,7 +28,7 @@ export function isInsideLiveCalendarStore(path: string, home: string = homedir()
   if (isInsideCanonical(path, calendarRootForHome(home))) {
     return true;
   }
-  return sharesInodeWith(canonicalPath(path), () => findCalendarStore(home).dbPath);
+  return sharesInodeWith(canonicalPath(path), () => sqliteFamily(findCalendarStore(home).dbPath));
 }
 
 export function findCalendarStore(home: string = homedir()): CalendarStore {
