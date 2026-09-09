@@ -551,13 +551,40 @@ describe("conversation paging", () => {
     });
   });
 
-  it("proves the cursor is finer-grained than an ISO timestamp", () => {
+  it("keys the cursor on the raw column, which the displayed date cannot represent", () => {
+    // The cursor must be the same key ORDER BY sorts on. The displayed date is
+    // scaled to seconds and is lossy above 2^53 — about 128ns here — so two rows
+    // the sort separates can scale to one value, and the ROWID tiebreak then
+    // drops one of them.
     withIndex((index, store) => {
       const page = getConversation(index, CHAT_IDS.subMillisecond, { limit: 1, store });
-      const exact = decodeCursor(page.nextCursor!).appleSeconds!;
-      const viaIso =
-        Date.parse(new Date((exact + 978_307_200) * 1000).toISOString()) / 1000 - 978_307_200;
-      assert.notEqual(viaIso, exact, "an ISO round trip must lose precision here, or the fixture is too coarse");
+      const { rawDate } = decodeCursor(page.nextCursor!);
+      assert.equal(typeof rawDate, "bigint");
+      assert.ok(rawDate! > BigInt(Number.MAX_SAFE_INTEGER), "fixture dates must exceed 2^53 to be meaningful");
+    });
+  });
+
+  it("pages between two messages one nanosecond apart", () => {
+    // Regression for the scaled-double cursor: these two differ by 1ns, far
+    // below the double's granularity, so a cursor built on the scaled value
+    // compares them equal and the ROWID tiebreak skips the older one.
+    withIndex((index, store) => {
+      const seen: number[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 10; page++) {
+        const result: ReturnType<typeof getConversation> = getConversation(index, CHAT_IDS.nanosecond, {
+          limit: 1,
+          cursor: cursor === null ? undefined : decodeCursor(cursor),
+          store,
+        });
+        if (result.count === 0) break;
+        seen.push(...result.messages.map((row) => row.id));
+        cursor = result.nextCursor;
+        if (cursor === null) break;
+      }
+      assert.ok(seen.includes(MESSAGE_IDS.nanoNewer), "the newer of the nanosecond pair was skipped");
+      assert.ok(seen.includes(MESSAGE_IDS.nanoOlder), "the older of the nanosecond pair was skipped");
+      assert.equal(new Set(seen).size, seen.length, "a message was returned on two pages");
     });
   });
 
@@ -567,7 +594,7 @@ describe("conversation paging", () => {
     withIndex((index, store) => {
       const seen: number[] = [];
       let cursor: string | null = null;
-      for (let page = 0; page < 8; page++) {
+      for (let page = 0; page < 12; page++) {
         const result: ReturnType<typeof getConversation> = getConversation(index, CHAT_IDS.subMillisecond, {
           limit: 1,
           cursor: cursor === null ? undefined : decodeCursor(cursor),
@@ -617,7 +644,7 @@ describe("chats and handles", () => {
   it("lists chats most recently active first, with participants", () => {
     withIndex((index) => {
       const result = listChats(index, {});
-      assert.equal(result.count, 4);
+      assert.equal(result.count, 5);
       // The direct chat holds the fixture's newest message, so it sorts first.
       assert.equal(result.chats[0].id, CHAT_IDS.direct);
       assert.equal(result.chats[0].messageCount, 6);
@@ -646,7 +673,7 @@ describe("chats and handles", () => {
     withIndex((index) => {
       const result = listHandles(index, {});
       assert.equal(result.handles[0].handle, "+32486902758");
-      assert.equal(result.handles[0].chatCount, 4);
+      assert.equal(result.handles[0].chatCount, 5);
     });
   });
 });

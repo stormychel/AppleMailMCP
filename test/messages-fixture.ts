@@ -115,14 +115,31 @@ export const MESSAGE_IDS = {
    */
   dateless: 15,
   datelessOlder: 16,
+  /**
+   * One nanosecond apart. The raw column separates them; the seconds-scaled
+   * double cannot, because its granularity at these timestamps is about 128ns.
+   * A cursor built on the scaled value therefore loses one of them.
+   */
+  nanoNewer: 17,
+  nanoOlder: 18,
 } as const;
 
-export const CHAT_IDS = { direct: 1, group: 2, sameSecond: 3, subMillisecond: 4 } as const;
+export const CHAT_IDS = {
+  direct: 1,
+  group: 2,
+  sameSecond: 3,
+  subMillisecond: 4,
+  nanosecond: 5,
+} as const;
 
 /** Both inside millisecond 5 of this second, separated only by nanoseconds. */
 export const SUB_MS_SECOND = "2026-09-04T18:00:00Z";
 export const SUB_MS_NEWER_NANOS = 5_654_321;
 export const SUB_MS_OLDER_NANOS = 5_123_456;
+
+export const NANO_SECOND = "2026-09-04T19:00:00Z";
+export const NANO_NEWER = 7_000_002;
+export const NANO_OLDER = 7_000_001;
 
 /**
  * Milliseconds apart, so they floor to one second. A cursor that carries only
@@ -212,6 +229,7 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   chat.run(CHAT_IDS.group, "any;+;chat999", 43, "chat999", "iMessage", "Team Chat");
   chat.run(CHAT_IDS.sameSecond, "any;-;+32400000000", 45, "+32400000000", "iMessage", "");
   chat.run(CHAT_IDS.subMillisecond, "any;-;+32400000001", 45, "+32400000001", "iMessage", "");
+  chat.run(CHAT_IDS.nanosecond, "any;-;+32400000002", 45, "+32400000002", "iMessage", "");
 
   const message = db.prepare(
     `INSERT INTO message (
@@ -316,6 +334,15 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
      ) VALUES (?, 'GUID-DATELESS-2', 'No date either', NULL, 1, 'iMessage', NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0)`,
   ).run(MESSAGE_IDS.datelessOlder);
 
+  precise.run(
+    MESSAGE_IDS.nanoNewer, "GUID-NANO-NEW", typedstream("newer by one nanosecond"),
+    appleNanosPrecise(NANO_SECOND, NANO_NEWER),
+  );
+  precise.run(
+    MESSAGE_IDS.nanoOlder, "GUID-NANO-OLD", typedstream("older by one nanosecond"),
+    appleNanosPrecise(NANO_SECOND, NANO_OLDER),
+  );
+
   const cmj = db.prepare(
     `INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)`,
   );
@@ -343,6 +370,9 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   ]) {
     cmj.run(CHAT_IDS.subMillisecond, id, 0);
   }
+  for (const id of [MESSAGE_IDS.nanoNewer, MESSAGE_IDS.nanoOlder]) {
+    cmj.run(CHAT_IDS.nanosecond, id, 0);
+  }
 
   const chj = db.prepare(`INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)`);
   chj.run(CHAT_IDS.direct, 1);
@@ -350,6 +380,7 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   chj.run(CHAT_IDS.group, 2);
   chj.run(CHAT_IDS.sameSecond, 1);
   chj.run(CHAT_IDS.subMillisecond, 1);
+  chj.run(CHAT_IDS.nanosecond, 1);
 
   db.prepare(
     `INSERT INTO attachment (ROWID, guid, filename, mime_type, transfer_name, total_bytes, is_sticker)

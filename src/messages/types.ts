@@ -90,9 +90,10 @@ export type MessageQuery = {
   /**
    * Keyset cursor for paging backwards: rows strictly older than this point in
    * the (date DESC, ROWID DESC) order, with `id` breaking the tie between
-   * messages sharing a timestamp.
+   * messages sharing a timestamp. The date is the raw column value, which is
+   * why it is a BigInt — see encodeCursor.
    */
-  cursor?: { appleSeconds: number | null; id: number };
+  cursor?: { rawDate: bigint | null; id: number };
   isFromMe?: boolean;
   service?: string;
   withAttachments?: boolean;

@@ -91,7 +91,10 @@ type RawMessage = {
   guid: string | null;
   text: string | null;
   attributedBody: unknown;
+  /** Scaled to seconds, for display. Lossy above 2^53 — never used to page. */
   date: number | null;
+  /** The column verbatim, as text so 64 bits survive. The paging key. */
+  date_raw: string | null;
   date_edited: number | null;
   date_retracted: number | null;
   is_from_me: number;
@@ -217,7 +220,7 @@ export function getConversation(
     /** Coarse inclusive upper bound in unix seconds, as in search. */
     before?: number;
     /** Exact exclusive paging cursor, from a previous call's nextCursor. */
-    cursor?: { appleSeconds: number | null; id: number };
+    cursor?: { rawDate: bigint | null; id: number };
     maxChars?: number;
     includeReactions?: boolean;
     includeSystemEvents?: boolean;
@@ -260,7 +263,7 @@ export function getConversation(
     note: LOCAL_ONLY_NOTE,
     snapshot: index.openedViaSnapshot,
     // A dateless boundary row still yields a cursor — see encodeCursor.
-    nextCursor: hasOlder && last != null ? encodeCursor(last.date, last.id) : null,
+    nextCursor: hasOlder && last != null ? encodeCursor(last.date_raw, last.id) : null,
     messages: rows,
   };
 }
@@ -459,17 +462,21 @@ function buildMessageSql(
     params.push(...bound.params);
   }
   if (query.cursor !== undefined) {
-    // Strictly after the cursor row in the (date DESC, ROWID DESC) order. The
-    // equality holds because the token carries the scaled double verbatim, so
-    // it is the same value this CASE produces for that row.
-    const scaled = appleSeconds("m.date");
-    if (query.cursor.appleSeconds === null) {
+    // Strictly after the cursor row in the (date DESC, ROWID DESC) order.
+    //
+    // Compared against the raw column, not the scaled one, so the predicate and
+    // the ORDER BY are the same key. Scaling to seconds loses precision above
+    // 2^53 — roughly 128ns at present timestamps — so two rows the sort
+    // separates can compare equal once scaled, and the ROWID tiebreak then
+    // discards one of them. Bound as BigInt because that is the whole point:
+    // a JS number cannot hold the value the column does.
+    if (query.cursor.rawDate === null) {
       // Already in the dateless tail; only lower ROWIDs remain after it.
-      where.push(`(${scaled} IS NULL AND m.ROWID < ?)`);
+      where.push("(m.date IS NULL AND m.ROWID < ?)");
       params.push(query.cursor.id);
     } else {
-      where.push(`(${scaled} IS NULL OR ${scaled} < ? OR (${scaled} = ? AND m.ROWID < ?))`);
-      params.push(query.cursor.appleSeconds, query.cursor.appleSeconds, query.cursor.id);
+      where.push("(m.date IS NULL OR m.date < ? OR (m.date = ? AND m.ROWID < ?))");
+      params.push(query.cursor.rawDate, query.cursor.rawDate, query.cursor.id);
     }
   }
   if (query.isFromMe !== undefined) {
@@ -514,6 +521,7 @@ function buildMessageSql(
       m.text AS text,
       m.attributedBody AS attributedBody,
       ${appleSeconds("m.date")} AS date,
+      CAST(m.date AS TEXT) AS date_raw,
       ${appleSeconds("m.date_edited")} AS date_edited,
       ${appleSeconds("m.date_retracted")} AS date_retracted,
       m.is_from_me AS is_from_me,
@@ -560,28 +568,38 @@ function buildMessageSql(
  * carries milliseconds, and `new Date()` truncates — so a cursor round-tripped
  * through ISO lands up to a millisecond *before* the row it names, and every
  * message in that window is skipped. That window is populated: 423 distinct
- * milliseconds on the development store carry more than one message. Encoding
- * the double verbatim is what makes the cursor exact.
+ * milliseconds on the development store carry more than one message.
+ *
+ * Nor can it be the seconds-scaled double the rows display. That value is lossy
+ * above 2^53 — about 128ns at present timestamps — while ORDER BY sorts the raw
+ * 64-bit column, so two rows the sort separates can scale to one value and the
+ * ROWID tiebreak then drops one. The closest pair on the development store is
+ * 896ns apart, which clears it by a factor of seven, not by design.
+ *
+ * So the key is the column verbatim, carried as text and rebound as a BigInt.
  */
-function encodeCursor(appleSeconds: number | null, id: number): string {
+function encodeCursor(rawDate: string | null, id: number): string {
   // An empty date half means "dateless". SQLite sorts NULL dates last under
   // DESC, so those rows are the tail of a transcript; without a token that can
   // name one, paging stops at the first of them and the rest are unreachable.
-  return `${appleSeconds ?? ""}:${id}`;
+  return `${rawDate ?? ""}:${id}`;
 }
 
-export function decodeCursor(token: string): { appleSeconds: number | null; id: number } {
+export function decodeCursor(token: string): { rawDate: bigint | null; id: number } {
   const at = token.lastIndexOf(":");
   if (at < 0) {
     throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
   }
   const datePart = token.slice(0, at);
-  const appleSeconds = datePart === "" ? null : Number(datePart);
-  const id = Number(token.slice(at + 1));
-  if ((appleSeconds !== null && !Number.isFinite(appleSeconds)) || !Number.isInteger(id)) {
+  const idPart = token.slice(at + 1);
+  if (!/^-?\d+$/.test(idPart) || (datePart !== "" && !/^-?\d+$/.test(datePart))) {
     throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
   }
-  return { appleSeconds, id };
+  const id = Number(idPart);
+  if (!Number.isSafeInteger(id)) {
+    throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
+  }
+  return { rawDate: datePart === "" ? null : BigInt(datePart), id };
 }
 
 /** Trims a row's body in place and flags it, so the caller can match first. */

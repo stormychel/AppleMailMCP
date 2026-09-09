@@ -294,7 +294,11 @@ A row whose body came out of the blob is marked `decoded: true`, so a caller can
 
 **Paging is an opaque keyset cursor, and deliberately not a timestamp.** `get_conversation` returns `nextCursor`, which is passed straight back as `cursor` and is null once the chat's first message is in the page.
 
-No timestamp a caller can write is precise enough to be that cursor. `message.date` has nanosecond resolution; ISO-8601 carries milliseconds and `new Date()` truncates, so a cursor serialised through a timestamp lands up to a millisecond *before* the row it names and silently skips everything in between. That window is not hypothetical: **41,558 of 42,392** messages on the development store carry a sub-millisecond remainder, and **423** distinct milliseconds hold more than one message. The token therefore carries the scaled column value verbatim, alongside the `ROWID` that breaks ties. Ordering carries the same `ROWID` tiebreak, or rows sharing a timestamp come back in ascending id order — the opposite of the direction the cursor pages in.
+No timestamp a caller can write is precise enough to be that cursor. `message.date` has nanosecond resolution; ISO-8601 carries milliseconds and `new Date()` truncates, so a cursor serialised through a timestamp lands up to a millisecond *before* the row it names and silently skips everything in between. That window is not hypothetical: **41,558 of 42,392** messages on the development store carry a sub-millisecond remainder, and **423** distinct milliseconds hold more than one message.
+
+Neither is the seconds-scaled value the rows display. That double is lossy above 2^53 — about **128ns** at present timestamps — while `ORDER BY` sorts the raw 64-bit column, so two rows the sort separates can scale to a single value and the `ROWID` tiebreak then drops one. The closest pair on the development store is **896ns** apart, which clears that by a factor of seven rather than by design. **The cursor is therefore keyed on the raw column**, carried as text and rebound as a BigInt, so the paging predicate and the sort are the same key by construction.
+
+Ordering carries a `ROWID` tiebreak too, or rows sharing a timestamp come back in ascending id order — the opposite of the direction the cursor pages in. It is *not* written with a leading `IS NULL` term: SQLite already sorts NULL dates last under `DESC`, and making the first sort key an expression costs the ordered scan of `message_idx_date` and adds a temp B-tree over the whole candidate set, which is exactly what the early exit depends on not happening.
 
 Dateless rows (`date IS NULL`) sort last and are still reachable: the token can name one, so paging does not stop at the first of them. `before` remains available as a coarse, inclusive filter, distinct from the cursor.
 
@@ -435,13 +439,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 183 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar or Messages
+npm test        # 184 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar or Messages
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb` and `chat.db`. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. 183 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. 184 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
