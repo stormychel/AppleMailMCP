@@ -11,8 +11,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { parseDateInput } from "./format.ts";
-import { parseInstant } from "./messages/format.ts";
 import {
+  decodeCursor,
   getConversation,
   listChats,
   listHandles,
@@ -121,20 +121,20 @@ export function createMessagesServer(
       title: "Get Conversation",
       description:
         "Read-only transcript of one chat, oldest first, with full message bodies. To page " +
-        "backwards, pass the returned nextCursor straight back as before/beforeId; nextCursor is " +
-        "null once the chat's first message is in the page. Capped.",
+        "backwards, pass the returned nextCursor straight back as cursor; it is null once the " +
+        "chat's first message is in the page. Do not build a cursor from a timestamp — the date " +
+        "column is finer-grained than any timestamp you can write, so a hand-made one skips " +
+        "messages. Capped.",
       inputSchema: {
         chatId: z.number().int().positive().describe("chat.ROWID, as returned by list_chats"),
+        cursor: z
+          .string()
+          .optional()
+          .describe("Opaque token from a previous call's nextCursor — the exact previous page"),
         before: z
           .string()
           .optional()
-          .describe("Exclusive upper bound from nextCursor.before — messages strictly older than this"),
-        beforeId: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("nextCursor.beforeId — breaks the tie between messages sharing a timestamp"),
+          .describe("Coarse inclusive upper bound (ISO-8601, YYYYMMDD or unix epoch). For paging, use cursor"),
         maxChars: z.number().int().min(1).max(20000).optional().describe("Truncate each body to this length"),
         includeReactions: z.boolean().optional(),
         includeSystemEvents: z.boolean().optional(),
@@ -146,8 +146,8 @@ export function createMessagesServer(
       withSession((session) =>
         getConversation(session.index, args.chatId, {
           limit: args.limit ?? MCP_DEFAULT_LIMIT,
-          before: args.before ? parseInstant(args.before) : undefined,
-          beforeId: args.beforeId,
+          before: args.before ? parseDateInput(args.before) : undefined,
+          cursor: args.cursor ? decodeCursor(args.cursor) : undefined,
           maxChars: args.maxChars,
           includeReactions: args.includeReactions,
           includeSystemEvents: args.includeSystemEvents,

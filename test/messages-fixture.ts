@@ -27,6 +27,18 @@ export function appleSecs(iso: string): number {
 }
 
 /**
+ * A nanosecond date carrying a sub-millisecond part, as a BigInt.
+ *
+ * It has to be a BigInt: the value exceeds 2^53, so adding nanoseconds to it in
+ * JS floating point would quietly round the very digits the test is about.
+ * 41,558 of 42,392 messages on the development store carry a sub-millisecond
+ * remainder, so this is the normal case, not a contrived one.
+ */
+export function appleNanosPrecise(iso: string, nanos: number): bigint {
+  return BigInt(appleSecs(iso)) * 1_000_000_000n + BigInt(nanos);
+}
+
+/**
  * Builds a real typedstream blob rather than a stand-in. The byte layout is
  * copied from a blob read out of a live chat.db (ROWID 145885 on the store
  * checked on 2026-09-09), so the decoder is exercised against the framing it
@@ -92,9 +104,25 @@ export const MESSAGE_IDS = {
   sameSecondA: 10,
   sameSecondB: 11,
   sameSecondC: 12,
+  /** Two messages inside one millisecond, differing only below it. */
+  subMsNewer: 13,
+  subMsOlder: 14,
+  /**
+   * No date at all — the column is nullable even though a real store fills it.
+   * There are two on purpose: with only one it is always the last row of the
+   * chat, so its cursor is never needed and a test cannot tell whether dateless
+   * rows are reachable.
+   */
+  dateless: 15,
+  datelessOlder: 16,
 } as const;
 
-export const CHAT_IDS = { direct: 1, group: 2, sameSecond: 3 } as const;
+export const CHAT_IDS = { direct: 1, group: 2, sameSecond: 3, subMillisecond: 4 } as const;
+
+/** Both inside millisecond 5 of this second, separated only by nanoseconds. */
+export const SUB_MS_SECOND = "2026-09-04T18:00:00Z";
+export const SUB_MS_NEWER_NANOS = 5_654_321;
+export const SUB_MS_OLDER_NANOS = 5_123_456;
 
 /**
  * Milliseconds apart, so they floor to one second. A cursor that carries only
@@ -183,6 +211,7 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   chat.run(CHAT_IDS.direct, "any;-;+32486902758", 45, "+32486902758", "iMessage", "");
   chat.run(CHAT_IDS.group, "any;+;chat999", 43, "chat999", "iMessage", "Team Chat");
   chat.run(CHAT_IDS.sameSecond, "any;-;+32400000000", 45, "+32400000000", "iMessage", "");
+  chat.run(CHAT_IDS.subMillisecond, "any;-;+32400000001", 45, "+32400000001", "iMessage", "");
 
   const message = db.prepare(
     `INSERT INTO message (
@@ -251,6 +280,42 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
     );
   }
 
+  // Two rows one millisecond apart is not enough — these differ only *below* a
+  // millisecond, which is what a cursor serialised through an ISO timestamp
+  // cannot express. Bound as BigInt so the nanoseconds survive the insert.
+  const precise = db.prepare(
+    `INSERT INTO message (
+       ROWID, guid, text, attributedBody, handle_id, service, date, date_edited,
+       date_retracted, is_from_me, item_type, group_action_type, group_title,
+       associated_message_guid, associated_message_type, cache_has_attachments
+     ) VALUES (?, ?, NULL, ?, 1, 'iMessage', ?, 0, 0, 0, 0, 0, NULL, NULL, 0, 0)`,
+  );
+  precise.run(
+    MESSAGE_IDS.subMsNewer, "GUID-SUBMS-NEW", typedstream("newer inside the millisecond"),
+    appleNanosPrecise(SUB_MS_SECOND, SUB_MS_NEWER_NANOS),
+  );
+  precise.run(
+    MESSAGE_IDS.subMsOlder, "GUID-SUBMS-OLD", typedstream("older inside the millisecond"),
+    appleNanosPrecise(SUB_MS_SECOND, SUB_MS_OLDER_NANOS),
+  );
+
+  // date IS NULL. Absent from the development store, but the column permits it,
+  // and a range must exclude it rather than treat it as the year 2001.
+  db.prepare(
+    `INSERT INTO message (
+       ROWID, guid, text, attributedBody, handle_id, service, date, date_edited,
+       date_retracted, is_from_me, item_type, group_action_type, group_title,
+       associated_message_guid, associated_message_type, cache_has_attachments
+     ) VALUES (?, 'GUID-DATELESS', 'No date at all', NULL, 1, 'iMessage', NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0)`,
+  ).run(MESSAGE_IDS.dateless);
+  db.prepare(
+    `INSERT INTO message (
+       ROWID, guid, text, attributedBody, handle_id, service, date, date_edited,
+       date_retracted, is_from_me, item_type, group_action_type, group_title,
+       associated_message_guid, associated_message_type, cache_has_attachments
+     ) VALUES (?, 'GUID-DATELESS-2', 'No date either', NULL, 1, 'iMessage', NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0)`,
+  ).run(MESSAGE_IDS.datelessOlder);
+
   const cmj = db.prepare(
     `INSERT INTO chat_message_join (chat_id, message_id, message_date) VALUES (?, ?, ?)`,
   );
@@ -270,12 +335,21 @@ export function createMessagesFixture(dir?: string): MessagesFixture {
   for (const id of [MESSAGE_IDS.sameSecondA, MESSAGE_IDS.sameSecondB, MESSAGE_IDS.sameSecondC]) {
     cmj.run(CHAT_IDS.sameSecond, id, 0);
   }
+  for (const id of [
+    MESSAGE_IDS.subMsNewer,
+    MESSAGE_IDS.subMsOlder,
+    MESSAGE_IDS.dateless,
+    MESSAGE_IDS.datelessOlder,
+  ]) {
+    cmj.run(CHAT_IDS.subMillisecond, id, 0);
+  }
 
   const chj = db.prepare(`INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)`);
   chj.run(CHAT_IDS.direct, 1);
   chj.run(CHAT_IDS.group, 1);
   chj.run(CHAT_IDS.group, 2);
   chj.run(CHAT_IDS.sameSecond, 1);
+  chj.run(CHAT_IDS.subMillisecond, 1);
 
   db.prepare(
     `INSERT INTO attachment (ROWID, guid, filename, mime_type, transfer_name, total_bytes, is_sticker)

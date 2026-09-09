@@ -193,14 +193,13 @@ export type ConversationResult = {
   note: string;
   snapshot: boolean;
   /**
-   * Pass straight back as `before`/`beforeId` for the previous page. Null when
-   * the chat's first message is already in this page. Handing the caller the
-   * cursor beats documenting how to build one: a cursor derived from a
-   * whole-second timestamp either repeats the boundary row or skips its
-   * neighbours, and both look like a working pager until a chat has two
-   * messages in the same second.
+   * Opaque token for the previous page — pass straight back as `cursor`. Null
+   * when the chat's first message is already in this page. Handing the caller a
+   * token beats documenting how to build one: every timestamp a caller could
+   * reconstruct is coarser than the column, so it would either repeat the
+   * boundary row or skip its neighbours.
    */
-  nextCursor: { before: string; beforeId: number } | null;
+  nextCursor: string | null;
   messages: MessageRow[];
 };
 
@@ -215,10 +214,10 @@ export function getConversation(
   chatId: number,
   options: {
     limit?: number;
-    /** Unix seconds, fractional. Exclusive: rows strictly older than this. */
+    /** Coarse inclusive upper bound in unix seconds, as in search. */
     before?: number;
-    /** ROWID of the cursor row, so messages sharing its timestamp are not skipped. */
-    beforeId?: number;
+    /** Exact exclusive paging cursor, from a previous call's nextCursor. */
+    cursor?: { appleSeconds: number | null; id: number };
     maxChars?: number;
     includeReactions?: boolean;
     includeSystemEvents?: boolean;
@@ -236,10 +235,8 @@ export function getConversation(
   const { sql, params } = buildMessageSql(
     {
       chatId,
-      cursor:
-        options.before === undefined
-          ? undefined
-          : { appleSeconds: unixToAppleSeconds(options.before), id: options.beforeId },
+      before: options.before,
+      cursor: options.cursor,
       includeReactions: options.includeReactions,
       includeSystemEvents: options.includeSystemEvents,
     },
@@ -248,22 +245,22 @@ export function getConversation(
   const store = options.store ?? null;
   const raws = index.all<RawMessage>(sql, params);
   const hasOlder = raws.length > limit;
-  const rows = raws
-    .slice(0, limit)
+  const kept = raws.slice(0, limit);
+  // Built from the raw scaled value, before it is narrowed to an ISO string.
+  const last = kept.at(-1);
+  const rows = kept
     .map((raw) => applySnippet(toMessageRow(raw, store), options.maxChars))
     .reverse();
   attachRows(index, rows, store);
 
-  // rows are oldest-first, so the cursor is the first of them.
-  const oldest = rows[0];
   return {
     chat,
     count: rows.length,
     limit,
     note: LOCAL_ONLY_NOTE,
     snapshot: index.openedViaSnapshot,
-    nextCursor:
-      hasOlder && oldest?.date != null ? { before: oldest.date, beforeId: oldest.id } : null,
+    // A dateless boundary row still yields a cursor — see encodeCursor.
+    nextCursor: hasOlder && last != null ? encodeCursor(last.date, last.id) : null,
     messages: rows,
   };
 }
@@ -462,14 +459,16 @@ function buildMessageSql(
     params.push(...bound.params);
   }
   if (query.cursor !== undefined) {
-    // Keyset cursor: strictly older than the cursor row, with ROWID breaking
-    // the tie between messages that share a timestamp.
+    // Strictly after the cursor row in the (date DESC, ROWID DESC) order. The
+    // equality holds because the token carries the scaled double verbatim, so
+    // it is the same value this CASE produces for that row.
     const scaled = appleSeconds("m.date");
-    if (query.cursor.id === undefined) {
-      where.push(`${scaled} < ?`);
-      params.push(query.cursor.appleSeconds);
+    if (query.cursor.appleSeconds === null) {
+      // Already in the dateless tail; only lower ROWIDs remain after it.
+      where.push(`(${scaled} IS NULL AND m.ROWID < ?)`);
+      params.push(query.cursor.id);
     } else {
-      where.push(`(${scaled} < ? OR (${scaled} = ? AND m.ROWID < ?))`);
+      where.push(`(${scaled} IS NULL OR ${scaled} < ? OR (${scaled} = ? AND m.ROWID < ?))`);
       params.push(query.cursor.appleSeconds, query.cursor.appleSeconds, query.cursor.id);
     }
   }
@@ -539,11 +538,43 @@ function buildMessageSql(
     -- timestamp come back in ascending ROWID order, which is the opposite of
     -- the direction the keyset cursor pages in — the cursor then asks for rows
     -- older than the oldest one already returned and a pager stalls.
-    ORDER BY m.date DESC, m.ROWID DESC
+    ORDER BY m.date IS NULL, m.date DESC, m.ROWID DESC
     ${limitSql}
   `;
 
   return { sql, params };
+}
+
+/**
+ * The exact scaled date SQL produced, paired with the ROWID, encoded as one
+ * opaque token.
+ *
+ * It cannot be an ISO timestamp. `message.date` has nanosecond resolution, ISO
+ * carries milliseconds, and `new Date()` truncates — so a cursor round-tripped
+ * through ISO lands up to a millisecond *before* the row it names, and every
+ * message in that window is skipped. That window is populated: 423 distinct
+ * milliseconds on the development store carry more than one message. Encoding
+ * the double verbatim is what makes the cursor exact.
+ */
+function encodeCursor(appleSeconds: number | null, id: number): string {
+  // An empty date half means "dateless". SQLite sorts NULL dates last under
+  // DESC, so those rows are the tail of a transcript; without a token that can
+  // name one, paging stops at the first of them and the rest are unreachable.
+  return `${appleSeconds ?? ""}:${id}`;
+}
+
+export function decodeCursor(token: string): { appleSeconds: number | null; id: number } {
+  const at = token.lastIndexOf(":");
+  if (at < 0) {
+    throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
+  }
+  const datePart = token.slice(0, at);
+  const appleSeconds = datePart === "" ? null : Number(datePart);
+  const id = Number(token.slice(at + 1));
+  if ((appleSeconds !== null && !Number.isFinite(appleSeconds)) || !Number.isInteger(id)) {
+    throw new Error(`Malformed cursor: ${token}. Pass back the nextCursor a previous call returned.`);
+  }
+  return { appleSeconds, id };
 }
 
 /** Trims a row's body in place and flags it, so the caller can match first. */

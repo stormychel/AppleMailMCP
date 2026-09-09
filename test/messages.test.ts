@@ -19,7 +19,14 @@ import {
   resolveReaction,
   systemEventLabel,
 } from "../src/messages/format.ts";
-import { getConversation, listChats, listHandles, MAX_SCAN, searchMessages } from "../src/messages/messages.ts";
+import {
+  decodeCursor,
+  getConversation,
+  listChats,
+  listHandles,
+  MAX_SCAN,
+  searchMessages,
+} from "../src/messages/messages.ts";
 import { openMessagesSession } from "../src/messages/session.ts";
 import { isInsideLiveMessagesStore, messagesRootForHome } from "../src/messages/store.ts";
 import { decodeAttributedBody, isPlaceholderOnly, messageText } from "../src/messages/typedstream.ts";
@@ -444,11 +451,20 @@ describe("date bounds across both scales", () => {
 
   it("keeps a dateless row out of every range", () => {
     withIndex((index, store) => {
+      // The fixture carries a message with date IS NULL, so this is not vacuous:
+      // an unbounded search returns it, and any bounded one must not.
+      const unbounded = searchMessages(index, { limit: 50 }, { store });
+      assert.ok(
+        unbounded.messages.some((row) => row.id === MESSAGE_IDS.dateless),
+        "fixture no longer has a dateless message; this test would be vacuous",
+      );
+
       const wide = searchMessages(
         index,
         { after: bound("1990-01-01T00:00:00Z"), before: bound("2100-01-01T00:00:00Z"), limit: 50 },
         { store },
       );
+      assert.ok(!wide.messages.some((row) => row.id === MESSAGE_IDS.dateless));
       assert.ok(wide.messages.every((row) => row.date !== null));
     });
   });
@@ -490,12 +506,11 @@ describe("conversation paging", () => {
     // second were never reached — a pager that could not advance.
     withIndex((index, store) => {
       const seen: number[] = [];
-      let cursor: { before: string; beforeId: number } | null = null;
+      let cursor: string | null = null;
       for (let page = 0; page < 5; page++) {
         const result: ReturnType<typeof getConversation> = getConversation(index, CHAT_IDS.sameSecond, {
           limit: 1,
-          before: cursor === null ? undefined : Date.parse(cursor.before) / 1000,
-          beforeId: cursor?.beforeId,
+          cursor: cursor === null ? undefined : decodeCursor(cursor),
           store,
         });
         if (result.count === 0) {
@@ -515,14 +530,82 @@ describe("conversation paging", () => {
     });
   });
 
+  it("pages between two messages separated only below a millisecond", () => {
+    // The regression an all-whole-seconds fixture cannot catch. These two rows
+    // sit in the same millisecond; a cursor serialised through an ISO timestamp
+    // truncates to that millisecond, which lands below the newer row and skips
+    // the older one entirely. 41,558 of 42,392 messages on the development
+    // store carry a sub-millisecond remainder, so this is the normal case.
+    withIndex((index, store) => {
+      const first = getConversation(index, CHAT_IDS.subMillisecond, { limit: 1, store });
+      assert.equal(first.messages[0].id, MESSAGE_IDS.subMsNewer);
+      assert.notEqual(first.nextCursor, null);
+
+      const second = getConversation(index, CHAT_IDS.subMillisecond, {
+        limit: 1,
+        cursor: decodeCursor(first.nextCursor!),
+        store,
+      });
+      assert.equal(second.count, 1);
+      assert.equal(second.messages[0].id, MESSAGE_IDS.subMsOlder);
+    });
+  });
+
+  it("proves the cursor is finer-grained than an ISO timestamp", () => {
+    withIndex((index, store) => {
+      const page = getConversation(index, CHAT_IDS.subMillisecond, { limit: 1, store });
+      const exact = decodeCursor(page.nextCursor!).appleSeconds!;
+      const viaIso =
+        Date.parse(new Date((exact + 978_307_200) * 1000).toISOString()) / 1000 - 978_307_200;
+      assert.notEqual(viaIso, exact, "an ISO round trip must lose precision here, or the fixture is too coarse");
+    });
+  });
+
+  it("reaches dateless rows instead of stopping at the first one", () => {
+    // NULL dates sort last, so they are the tail of a transcript. A cursor that
+    // could not name a dateless row made every row after the first unreachable.
+    withIndex((index, store) => {
+      const seen: number[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 8; page++) {
+        const result: ReturnType<typeof getConversation> = getConversation(index, CHAT_IDS.subMillisecond, {
+          limit: 1,
+          cursor: cursor === null ? undefined : decodeCursor(cursor),
+          store,
+        });
+        if (result.count === 0) break;
+        seen.push(...result.messages.map((row) => row.id));
+        cursor = result.nextCursor;
+        if (cursor === null) break;
+      }
+      assert.deepEqual(
+        [...seen].sort((a, b) => a - b),
+        [
+          MESSAGE_IDS.subMsNewer,
+          MESSAGE_IDS.subMsOlder,
+          MESSAGE_IDS.dateless,
+          MESSAGE_IDS.datelessOlder,
+        ].sort((a, b) => a - b),
+      );
+      assert.equal(new Set(seen).size, seen.length, "a message was returned on two pages");
+    });
+  });
+
+  it("refuses a malformed cursor instead of silently paging from nowhere", () => {
+    withIndex((index, store) => {
+      void index;
+      void store;
+      assert.throws(() => decodeCursor("not-a-cursor"), /Malformed cursor/);
+      assert.throws(() => decodeCursor("123.4:notanid"), /Malformed cursor/);
+    });
+  });
+
   it("treats the cursor as exclusive", () => {
     withIndex((index, store) => {
       const first = getConversation(index, CHAT_IDS.sameSecond, { limit: 1, store });
-      const cursor = first.nextCursor!;
       const next = getConversation(index, CHAT_IDS.sameSecond, {
         limit: 1,
-        before: Date.parse(cursor.before) / 1000,
-        beforeId: cursor.beforeId,
+        cursor: decodeCursor(first.nextCursor!),
         store,
       });
       assert.notEqual(next.messages[0].id, first.messages[0].id);
@@ -534,7 +617,7 @@ describe("chats and handles", () => {
   it("lists chats most recently active first, with participants", () => {
     withIndex((index) => {
       const result = listChats(index, {});
-      assert.equal(result.count, 3);
+      assert.equal(result.count, 4);
       // The direct chat holds the fixture's newest message, so it sorts first.
       assert.equal(result.chats[0].id, CHAT_IDS.direct);
       assert.equal(result.chats[0].messageCount, 6);
@@ -563,7 +646,7 @@ describe("chats and handles", () => {
     withIndex((index) => {
       const result = listHandles(index, {});
       assert.equal(result.handles[0].handle, "+32486902758");
-      assert.equal(result.handles[0].chatCount, 3);
+      assert.equal(result.handles[0].chatCount, 4);
     });
   });
 });

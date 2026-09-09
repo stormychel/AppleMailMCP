@@ -88,10 +88,11 @@ export type MessageQuery = {
   after?: number;
   before?: number;
   /**
-   * Keyset cursor for paging backwards: rows strictly older than this point,
-   * with `id` breaking the tie between messages sharing a timestamp.
+   * Keyset cursor for paging backwards: rows strictly older than this point in
+   * the (date DESC, ROWID DESC) order, with `id` breaking the tie between
+   * messages sharing a timestamp.
    */
-  cursor?: { appleSeconds: number; id?: number };
+  cursor?: { appleSeconds: number | null; id: number };
   isFromMe?: boolean;
   service?: string;
   withAttachments?: boolean;

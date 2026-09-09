@@ -7,8 +7,13 @@
 //
 
 import { parseDateInput } from "./format.ts";
-import { parseInstant } from "./messages/format.ts";
-import { getConversation, listChats, listHandles, searchMessages } from "./messages/messages.ts";
+import {
+  decodeCursor,
+  getConversation,
+  listChats,
+  listHandles,
+  searchMessages,
+} from "./messages/messages.ts";
 import { openMessagesSession } from "./messages/session.ts";
 
 const USAGE = `Usage:
@@ -33,8 +38,8 @@ Options:
   --chat-id <n>          chat.ROWID (search, conversation)
   --query <text>         Filter (list-chats, list-handles)
   --after <date>         Lower bound: ISO-8601, YYYYMMDD or unix epoch
-  --before <date>        Upper bound (search); exclusive cursor (conversation)
-  --before-id <n>        Cursor ROWID from nextCursor.beforeId (conversation)
+  --before <date>        Upper bound, inclusive
+  --cursor <token>       nextCursor from a previous conversation call
   --from-me              Only messages you sent
   --to-me                Only messages you received
   --service <name>       iMessage, SMS or RCS
@@ -105,8 +110,8 @@ async function main(): Promise<void> {
       printJson(
         getConversation(session.index, flags.chatId, {
           limit: flags.limit,
-          before: flags.before ? parseInstant(flags.before) : undefined,
-          beforeId: flags.beforeId,
+          before: flags.before ? parseDateInput(flags.before) : undefined,
+          cursor: flags.cursor ? decodeCursor(flags.cursor) : undefined,
           maxChars: flags.maxChars,
           includeReactions: flags.reactions,
           includeSystemEvents: flags.systemEvents,
@@ -127,7 +132,7 @@ type Flags = {
   from?: string;
   chat?: string;
   chatId?: number;
-  beforeId?: number;
+  cursor?: string;
   query?: string;
   after?: string;
   before?: string;
@@ -175,8 +180,8 @@ function parseFlags(argv: string[]): Flags {
       case "--chat-id":
         flags.chatId = nextNumber("--chat-id");
         break;
-      case "--before-id":
-        flags.beforeId = nextNumber("--before-id");
+      case "--cursor":
+        flags.cursor = next();
         break;
       case "--query":
         flags.query = next();

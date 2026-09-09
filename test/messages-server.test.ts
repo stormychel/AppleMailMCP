@@ -123,14 +123,25 @@ describe("MCP server", () => {
     try {
       const first = payload(await client.call("get_conversation", { chatId: CHAT_IDS.sameSecond, limit: 1 }));
       assert.notEqual(first.nextCursor, null);
+      assert.equal(typeof first.nextCursor, "string");
       const second = payload(await client.call("get_conversation", {
         chatId: CHAT_IDS.sameSecond,
         limit: 1,
-        before: first.nextCursor.before,
-        beforeId: first.nextCursor.beforeId,
+        cursor: first.nextCursor,
       }));
       assert.equal(second.count, 1);
       assert.notEqual(second.messages[0].id, first.messages[0].id);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("rejects a malformed cursor in the error envelope", async () => {
+    const client = await connectClient();
+    try {
+      const result = await client.call("get_conversation", { chatId: CHAT_IDS.sameSecond, cursor: "bogus" });
+      assert.equal(result.isError, true);
+      assert.match(payload(result).error, /Malformed cursor/);
     } finally {
       await client.close();
     }
