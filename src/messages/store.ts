@@ -8,7 +8,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { canonicalPath, isInsideCanonical, sharesInodeWith } from "../store.ts";
+import { canonicalPath, isInsideCanonical, sharesInodeWith, sqliteFamily } from "../store.ts";
 import type { MessagesStore } from "./types.ts";
 
 const DB_NAME = "chat.db";
@@ -28,7 +28,7 @@ export function isInsideLiveMessagesStore(path: string, home: string = homedir()
   if (isInsideCanonical(path, messagesRootForHome(home))) {
     return true;
   }
-  return sharesInodeWith(canonicalPath(path), () => findMessagesStore(home).dbPath);
+  return sharesInodeWith(canonicalPath(path), () => sqliteFamily(findMessagesStore(home).dbPath));
 }
 
 export function findMessagesStore(home: string = homedir()): MessagesStore {
