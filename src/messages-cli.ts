@@ -27,8 +27,9 @@ Read-only throughout: the live chat.db is never opened by SQLite, it is
 APFS-cloned to a temp snapshot first. There is no write path.
 
 Most messages store their body in an encoded attributedBody blob rather than in
-the text column, so a --text search decodes as it scans. --scanned in the output
-says how many rows were examined.
+the text column, so a --text search decodes as it scans. The output reports
+scanned, scanTruncated and exhausted; only exhausted says whether every
+candidate was examined, since filling the limit also stops the scan early.
 
 Options:
   --db <path>            chat.db (skips live-store detection)

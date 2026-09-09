@@ -51,15 +51,21 @@ const NOT_FOUND_LOCALLY = "not found locally";
  * SQL keeps the value inside the safe range before it is ever bound.
  *
  * The scale is decided per row for the reason given in ./format.ts: a store
- * migrated across macOS 10.13 carries both nanosecond and second values. `ABS`
- * of NULL is NULL and falls through to the ELSE, so an absent date stays NULL.
+ * migrated across macOS 10.13 carries both nanosecond and second values. A
+ * comparison against both bounds is used rather than `ABS`, which SQLite
+ * refuses on the most negative int64 ("integer overflow") — an unreachable date,
+ * but a query that throws is a worse answer than one that returns nothing.
+ * NULL compares false either way, so an absent date falls through and stays NULL.
  *
  * Only the SELECT list is scaled. Range bounds stay on the raw column so
  * `message_idx_date` is still usable, and the rounding a double introduces
  * there is under a microsecond.
  */
 function appleSeconds(column: string): string {
-  return `CASE WHEN ABS(${column}) > 1e12 THEN ${column} / 1000000000.0 ELSE ${column} * 1.0 END`;
+  return (
+    `CASE WHEN ${column} > 1e12 OR ${column} < -1e12` +
+    ` THEN ${column} / 1000000000.0 ELSE ${column} * 1.0 END`
+  );
 }
 
 /**
@@ -69,7 +75,7 @@ function appleSeconds(column: string): string {
  * message that does match, and `before` admits one that does not.
  *
  * Each disjunct keeps a bare `m.date <op> ?` term so `message_idx_date` stays
- * usable for it; the ABS() test only narrows which rows the branch owns. A row
+ * usable for it; the range test only narrows which rows the branch owns. A row
  * with no date at all (0) cannot satisfy a range and is excluded outright,
  * rather than comparing as the year 2001.
  */
@@ -80,8 +86,8 @@ function dateBound(comparison: ">=" | "<=", unixSeconds: number): {
   return {
     sql:
       `(m.date != 0 AND (` +
-      `(ABS(m.date) > 1e12 AND m.date ${comparison} ?)` +
-      ` OR (ABS(m.date) <= 1e12 AND m.date ${comparison} ?)))`,
+      `((m.date > 1e12 OR m.date < -1e12) AND m.date ${comparison} ?)` +
+      ` OR (m.date <= 1e12 AND m.date >= -1e12 AND m.date ${comparison} ?)))`,
     params: [unixToAppleNanoseconds(unixSeconds), unixToAppleSeconds(unixSeconds)],
   };
 }
@@ -134,8 +140,12 @@ export type SearchResult = {
 export function searchMessages(
   index: ReadOnlyIndex,
   query: MessageQuery = {},
-  options: { store?: MessagesStore | null } = {},
+  options: { store?: MessagesStore | null; maxScan?: number } = {},
 ): SearchResult {
+  // Overridable only so a test can actually reach the ceiling; no fixture is
+  // going to hold 60,000 messages, and a ceiling nothing exercises is a ceiling
+  // that can be deleted without a test noticing.
+  const maxScan = options.maxScan ?? MAX_SCAN;
   const limit = clampLimit(query.limit, DEFAULT_LIMIT, MAX_LIMIT);
   const needle = query.text?.toLowerCase();
   const { sql, params } = buildMessageSql(query, needle === undefined ? limit : null);
@@ -153,7 +163,7 @@ export function searchMessages(
     // is the same confident-empty-answer failure as not decoding the blob.
     const row = toMessageRow(raw, store);
     if (needle !== undefined && !(row.text ?? "").toLowerCase().includes(needle)) {
-      if (scanned >= MAX_SCAN) {
+      if (scanned >= maxScan) {
         scanTruncated = true;
         stoppedEarly = true;
         break;
@@ -165,7 +175,7 @@ export function searchMessages(
       stoppedEarly = true;
       break;
     }
-    if (scanned >= MAX_SCAN) {
+    if (scanned >= maxScan) {
       scanTruncated = true;
       stoppedEarly = true;
       break;
@@ -577,6 +587,12 @@ function buildMessageSql(
  * 896ns apart, which clears it by a factor of seven, not by design.
  *
  * So the key is the column verbatim, carried as text and rebound as a BigInt.
+ *
+ * This assumes the column holds an integer, which SQLite's INTEGER affinity
+ * guarantees for any value imagent writes — a losslessly-integral REAL is
+ * converted on storage. A deliberately fractional date would stringify as
+ * "1.5" and be rejected on the way back in, which stops paging rather than
+ * paging wrongly; that is the right side to fail on.
  */
 function encodeCursor(rawDate: string | null, id: number): string {
   // An empty date half means "dateless". SQLite sorts NULL dates last under

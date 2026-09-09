@@ -432,6 +432,7 @@ Calendar's one write verb is outside these layers by construction: it never touc
 - **A Messages text search cannot use an index.** Matching happens after decoding `attributedBody`, so a text query scans (newest-first, early exit on the limit, ceiling 60,000 rows). `scanned`, `scanTruncated` and `exhausted` are reported on every call so a zero result is never mistaken for an exhausted archive.
 - **The live-store guard compares the inode of the main database only**, not of `-wal`/`-shm`. A hardlink to a sidecar from outside the store is not recognised as live. This is shared with `isInsideLiveMailStore` and `isInsideLiveCalendarStore` rather than specific to Messages, and is tracked separately — see the repo issues.
 - **Only the message string is decoded from `attributedBody`**, not its attribute runs — so mentions, link previews and formatting ranges are not surfaced. `payload_data` (rich links, app messages) is not parsed at all.
+- **A fractional `message.date` would break paging rather than page wrongly.** The cursor carries the column verbatim and rejects a non-integer on the way back in. SQLite's INTEGER affinity means no value imagent writes can be one.
 - **A dateless message (`date IS NULL`) is excluded from every date range** rather than being treated as the year 2001. It is still returned by an unbounded search and is reachable when paging. No such row exists on the development store, but the column permits one.
 - **`item_type` 4 and 6 are not interpreted.** Nothing on the development store establishes what they mean, so they are reported as `chat event (item_type N)` rather than guessed at. Types 2007 and 4000 of `associated_message_type` are likewise left unmapped.
 - **Messages has no write path.** No send, reply, tapback, or delete — not even behind a flag.
@@ -439,13 +440,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 184 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar or Messages
+npm test        # 185 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar or Messages
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb` and `chat.db`. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. 184 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. 185 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

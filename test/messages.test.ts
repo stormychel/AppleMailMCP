@@ -345,10 +345,26 @@ describe("search", () => {
   });
 
   it("keeps a scan ceiling so an unmatched query cannot run unbounded", () => {
+    // Driven through an injected ceiling: the fixture holds a couple of dozen
+    // messages, so asserting `scanned <= 60000` against the real constant would
+    // pass with the ceiling deleted entirely.
     assert.ok(MAX_SCAN > 0);
     withIndex((index, store) => {
-      const result = searchMessages(index, { text: "nope" }, { store });
-      assert.ok(result.scanned <= MAX_SCAN);
+      const result = searchMessages(index, { text: "definitely-not-present" }, { store, maxScan: 3 });
+      assert.equal(result.scanned, 3);
+      assert.equal(result.scanTruncated, true);
+      assert.equal(result.exhausted, false);
+      assert.equal(result.count, 0);
+      // And the note must still not claim the archive was searched.
+      assert.match(result.note, /not found locally/);
+    });
+  });
+
+  it("does not report a truncated scan when the ceiling is not reached", () => {
+    withIndex((index, store) => {
+      const result = searchMessages(index, { text: "definitely-not-present" }, { store, maxScan: 10_000 });
+      assert.equal(result.scanTruncated, false);
+      assert.equal(result.exhausted, true);
     });
   });
 
