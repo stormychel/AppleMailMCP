@@ -91,38 +91,71 @@ function stripAngles(header: string | null): string {
   return (header ?? "").trim().replace(/^<(.*)>$/, "$1").trim();
 }
 
-export type FlagResult = {
+/** The two statuses Mail itself toggles, and how each is spoken about. */
+const STATUSES = {
+  flagged: { on: "flagged", off: "unflagged", doneOn: "Flagged", doneOff: "Unflagged" },
+  read: { on: "read", off: "unread", doneOn: "Marked read", doneOff: "Marked unread" },
+} as const;
+
+export type MailStatus = keyof typeof STATUSES;
+
+type StatusResultBase = {
   id: number;
   dryRun: boolean;
-  /** The flag as Mail.app reports it after the change; the requested value on a dry run. */
-  flagged: boolean;
-  /** Whether Mail.app actually had to change anything. */
+  /** Whether Mail.app actually had to change anything; null on a dry run. */
   changed: boolean | null;
   note: string;
   arguments?: string[];
 };
 
+/** `flagged` is the flag as Mail.app reports it after the change; the requested value on a dry run. */
+export type FlagResult = StatusResultBase & { flagged: boolean };
+
+/** `read` is the read status as Mail.app reports it after the change; the requested value on a dry run. */
+export type ReadResult = StatusResultBase & { read: boolean };
+
 /**
  * Flags or unflags one message through Mail.app. The smallest write there is:
  * it changes a status Mail itself toggles, creates nothing, and is undone by
- * the opposite call. Before touching it, the script confirms Mail's copy has
- * the Message-ID header the index recorded; after, it reports the flag Mail
- * now holds rather than the one that was asked for.
+ * the opposite call.
  */
 export function setFlag(index: ReadOnlyIndex, id: number, flagged: boolean, options: WriteOptions = {}): FlagResult {
+  const { value, ...rest } = setStatus(index, id, "flagged", flagged, options);
+  return { ...rest, flagged: value };
+}
+
+/** Marks one message read or unread through Mail.app, on the same terms as setFlag. */
+export function setRead(index: ReadOnlyIndex, id: number, read: boolean, options: WriteOptions = {}): ReadResult {
+  const { value, ...rest } = setStatus(index, id, "read", read, options);
+  return { ...rest, read: value };
+}
+
+/**
+ * Before touching the message, the script confirms Mail's copy has the
+ * Message-ID header the index recorded; after, it reports the status Mail now
+ * holds rather than the one that was asked for.
+ */
+function setStatus(
+  index: ReadOnlyIndex,
+  id: number,
+  status: MailStatus,
+  wanted: boolean,
+  options: WriteOptions,
+): StatusResultBase & { value: boolean } {
   const target = resolveWriteTarget(index, id);
-  const args = [...refArgs(target.ref), target.messageIdHeader, flagged ? "1" : "0"];
+  const args = [...refArgs(target.ref), target.messageIdHeader, wanted ? "1" : "0", status];
+  const words = STATUSES[status];
   if (options.dryRun) {
     return {
       id,
       dryRun: true,
-      flagged,
+      value: wanted,
       changed: null,
       note: "Dry run — nothing was changed, and Mail.app was not contacted: the Message-ID is only checked on a real run.",
       arguments: args,
     };
   }
-  const out = runOsascript(SET_FLAG_SCRIPT, args, {
+  const out = runOsascript(SET_STATUS_SCRIPT, args, {
     app: "Mail",
     osascriptPath: options.osascriptPath,
     timeoutMs: options.timeoutMs,
@@ -131,21 +164,22 @@ export function setFlag(index: ReadOnlyIndex, id: number, flagged: boolean, opti
   const fields = (out ?? "").split("\u001f");
   const [before, after] = fields;
   // Mail answered, but not in the shape this script returns. Reading defaults
-  // out of it would report a flag that was never observed, so it is an error —
-  // and one that says the change may already have happened.
+  // out of it would report a status that was never observed, so it is an
+  // error — and one that says the change may already have happened.
   if (fields.length !== 2 || !isBooleanText(before) || !isBooleanText(after)) {
     throw new Error(
-      `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so message ${id}'s flag is unknown. ` +
+      `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so message ${id}'s ${status} status is unknown. ` +
         "It may have changed; check the message in Mail before retrying.",
     );
   }
   const now = after === "true";
+  const word = now ? words.on : words.off;
   return {
     id,
     dryRun: false,
-    flagged: now,
+    value: now,
     changed: before !== after,
-    note: before === after ? `Already ${now ? "flagged" : "unflagged"}; nothing changed.` : `${now ? "Flagged" : "Unflagged"} in Mail.app.`,
+    note: before === after ? `Already ${word}; nothing changed.` : `${now ? words.doneOn : words.doneOff} in Mail.app.`,
   };
 }
 
@@ -165,14 +199,17 @@ function explainWriteFailure(message: string): string | null {
 
 /**
  * argv: accountId, mailbox, id (the locate triple), expected Message-ID,
- * "1"/"0". The header check comes before the write in the same script, so no
- * other process can swap the message in between.
+ * "1"/"0", and which status: "flagged" or "read". The header check comes
+ * before the write in the same script, so no other process can swap the
+ * message in between.
  */
-const SET_FLAG_SCRIPT = `
+const SET_STATUS_SCRIPT = `
 on run argv
   set theMessage to locateMessage(item 1 of argv, item 2 of argv, (item 3 of argv) as integer)
   set expectedHeader to item 4 of argv
-  set wantFlag to (item 5 of argv is "1")
+  set wanted to (item 5 of argv is "1")
+  set whichStatus to item 6 of argv
+  if whichStatus is not "flagged" and whichStatus is not "read" then error "Unknown status " & whichStatus
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
@@ -182,13 +219,19 @@ on run argv
     if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
   end considering
   tell application "Mail"
-    set wasFlagged to flagged status of theMessage
-    if wasFlagged is not wantFlag then set flagged status of theMessage to wantFlag
-    set nowFlagged to flagged status of theMessage
+    if whichStatus is "flagged" then
+      set wasSet to flagged status of theMessage
+      if wasSet is not wanted then set flagged status of theMessage to wanted
+      set nowSet to flagged status of theMessage
+    else
+      set wasSet to read status of theMessage
+      if wasSet is not wanted then set read status of theMessage to wanted
+      set nowSet to read status of theMessage
+    end if
   end tell
   set AppleScript's text item delimiters to (character id 31)
-  return {wasFlagged as text, nowFlagged as text} as text
+  return {wasSet as text, nowSet as text} as text
 end run
 ${LOCATE_MESSAGE_HANDLER}`;
 
-export { SET_FLAG_SCRIPT };
+export { SET_STATUS_SCRIPT };

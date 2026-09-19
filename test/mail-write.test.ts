@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { resolveWriteTarget, setFlag, writeEnabled } from "../src/mail-write.ts";
+import { resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
 import { createMailServer } from "../src/server.ts";
 import { openSession } from "../src/session.ts";
 import { createFixtureIndex } from "./fixture.ts";
@@ -84,13 +84,15 @@ describe("mail write gate (#23)", () => {
     }
   });
 
-  it("registers flag_message when on, annotated as a write", async () => {
+  it("registers flag_message and mark_read when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {
-      const flag = list.find((t) => t.name === "flag_message");
-      assert.ok(flag, "flag_message missing with the gate on");
-      assert.equal(flag.annotations?.readOnlyHint, false);
-      assert.equal(flag.annotations?.destructiveHint, false);
+      for (const name of ["flag_message", "mark_read"]) {
+        const tool = list.find((t) => t.name === name);
+        assert.ok(tool, `${name} missing with the gate on`);
+        assert.equal(tool.annotations?.readOnlyHint, false);
+        assert.equal(tool.annotations?.destructiveHint, false);
+      }
     } finally {
       await client.close();
     }
@@ -142,7 +144,7 @@ describe("flag and unflag on the CLI", () => {
     });
 
   it("refuses without the switch, and says how to enable it", () => {
-    for (const command of ["flag", "unflag"]) {
+    for (const command of ["flag", "unflag", "mark-read", "mark-unread"]) {
       const ran = cli(command, "--id", "10");
       assert.equal(ran.status, 1);
       assert.match(ran.stderr, /writing is disabled\. Set APPLEMAIL_ENABLE_WRITE=1/);
@@ -154,7 +156,7 @@ describe("flag and unflag on the CLI", () => {
     assert.equal(ran.status, 0, ran.stderr);
     const result = JSON.parse(ran.stdout);
     assert.equal(result.dryRun, true);
-    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "0"]);
+    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "0", "flagged"]);
   });
 
   it("requires an id", () => {
@@ -168,7 +170,7 @@ describe("setFlag, through a stub osascript", () => {
   it("sends the locate triple, the expected Message-ID and the wanted flag as argv", () => {
     const s = stub("flag", { stdout: "false\u001ftrue" });
     const result = withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path }));
-    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1"]);
+    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "flagged"]);
     assert.deepEqual(result, { id: 10, dryRun: false, flagged: true, changed: true, note: "Flagged in Mail.app." });
   });
 
@@ -198,16 +200,31 @@ describe("setFlag, through a stub osascript", () => {
       const s = stub(`shape-${label.replace(/\W+/g, "-")}`, { stdout });
       assert.throws(
         () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path })),
-        /unexpected answer.*flag is unknown.*check the message in Mail before retrying/,
+        /unexpected answer.*flagged status is unknown.*check the message in Mail before retrying/,
       );
     });
   }
+
+  it("marks read and unread through the same checked script", () => {
+    const s = stub("read", { stdout: "false\u001ftrue" });
+    const result = withIndex((index) => setRead(index, 10, true, { osascriptPath: s.path }));
+    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "read"]);
+    assert.deepEqual(result, { id: 10, dryRun: false, read: true, changed: true, note: "Marked read in Mail.app." });
+    const noop = stub("unread-noop", { stdout: "false\u001ffalse" });
+    const unread = withIndex((index) => setRead(index, 10, false, { osascriptPath: noop.path }));
+    assert.equal(unread.note, "Already unread; nothing changed.");
+    assert.equal(unread.read, false);
+  });
+
+  it("refuses to mark read a message it cannot verify, as for flags", () => {
+    assert.throws(() => withIndex((index) => setRead(index, 11, true, { dryRun: true })), /no Message-ID header/);
+  });
 
   it("does not run osascript at all on a dry run", () => {
     const result = withIndex((index) => setFlag(index, 10, true, { dryRun: true, osascriptPath: "/nonexistent" }));
     assert.equal(result.dryRun, true);
     assert.equal(result.changed, null);
-    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1"]);
+    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "flagged"]);
   });
 
   it("flags through the MCP tool when the gate is on", async () => {
