@@ -285,7 +285,7 @@ const checks = [
     expected: ["get_conversation","list_chats","list_handles","search_messages"],
   },
   {
-    // Reminders' create_reminder is gated off here, as calendar's create_event is.
+    // create_reminder is gated off here, the same way create_event is for calendar.
     label: "applereminders",
     script: process.env.REMINDERS_SERVER,
     expected: ["get_reminder","list_reminder_lists","search_reminders"],
