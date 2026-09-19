@@ -25,6 +25,8 @@ export type MessageDetail = SearchRow & {
   nextOffset: number | null;
   attachments: AttachmentInfo[];
   note: string;
+  /** Why a body file that exists could not be turned into text. */
+  bodyError?: string;
 };
 
 export type ThreadResult = {
@@ -47,23 +49,42 @@ export async function getMessage(
   }
   const row = found.messages[0];
   const resolved = store ? resolveBodyFile(store, id, row.mailbox) : { status: "unavailable" as const, path: null };
-  const parsed = resolved.path ? await parseRfc822(resolved.path) : null;
+
+  // A body that cannot be produced degrades to metadata, as the Stage 2
+  // contract promises, rather than failing the whole call and hiding the
+  // sender, subject and date the index already answered. The reason is kept
+  // apart from "not found locally": the file is there, it just did not parse.
+  let parsed: Awaited<ReturnType<typeof parseRfc822>> | null = null;
+  let bodyError: string | null = null;
+  if (resolved.path) {
+    try {
+      parsed = await parseRfc822(resolved.path);
+    } catch (error) {
+      bodyError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  const status: BodyAvailability = bodyError ? "unavailable" : resolved.status;
   const attachments = parsed?.attachments ?? indexAttachments(index, id);
   const rawBody = parsed?.text ?? null;
   const sliced = sliceBody(rawBody, options.offset ?? 0, options.maxBodyChars ?? DEFAULT_BODY_CHARS);
 
   return {
     ...row,
-    "body-availability": resolved.status,
+    "body-availability": status,
     "has-attachments": row["has-attachments"] || attachments.length > 0,
-    bodyStatus: resolved.status,
+    bodyStatus: status,
     body: sliced.body,
     bodyLength: sliced.bodyLength,
     bodyOffset: sliced.bodyOffset,
     bodyTruncated: sliced.bodyTruncated,
     nextOffset: sliced.nextOffset,
     attachments,
-    note: resolved.status === "unavailable" ? NOT_FOUND_LOCALLY : found.note,
+    note: bodyError
+      ? `The body file exists locally but could not be read: ${bodyError}`
+      : status === "unavailable"
+        ? NOT_FOUND_LOCALLY
+        : found.note,
+    ...(bodyError ? { bodyError } : {}),
   };
 }
 
