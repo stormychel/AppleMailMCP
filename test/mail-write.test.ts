@@ -336,6 +336,10 @@ describe("moveMessage", () => {
       const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds }));
       assert.equal(result.arguments?.[5], "1", `settleSeconds ${settleSeconds}`);
     }
+    for (const settleSeconds of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds }));
+      assert.equal(result.arguments?.[5], "20", `settleSeconds ${settleSeconds}`);
+    }
   });
 
   it("guards the move and the wait separately inside the script", () => {
@@ -344,6 +348,14 @@ describe("moveMessage", () => {
     // an error while waiting must still report the move as done.
     assert.match(MOVE_SCRIPT, /on error moveError\s+error "Move outcome unknown: "/);
     assert.match(MOVE_SCRIPT, /on error\s+-- The move call returned[^\n]*\n\s+return "moved"/);
+    // And every check that must fail plainly sits before the first try, so a
+    // mismatch or a missing mailbox can never be reported as a move.
+    const firstTry = MOVE_SCRIPT.indexOf("\n    try\n");
+    assert.ok(firstTry > 0, "no try block found");
+    for (const preMove of ["Message-ID mismatch", "set destinationMailbox to", "set existingIds to"]) {
+      const at = MOVE_SCRIPT.indexOf(preMove);
+      assert.ok(at > 0 && at < firstTry, `${preMove} is not before the first try`);
+    }
   });
 
   it("explains a Message-ID mismatch as a stale id, with nothing moved", () => {

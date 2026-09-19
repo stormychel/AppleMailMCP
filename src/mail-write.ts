@@ -303,7 +303,8 @@ export function moveMessage(
 
   // At least one second: at zero the script would not look even once, and
   // report every move as having no known new id.
-  const settle = Math.max(1, Math.floor(options.settleSeconds ?? MOVE_SETTLE_SECONDS));
+  const asked = options.settleSeconds ?? MOVE_SETTLE_SECONDS;
+  const settle = Number.isFinite(asked) ? Math.max(1, Math.floor(asked)) : MOVE_SETTLE_SECONDS;
   const args = [...refArgs(target.ref), target.messageIdHeader, to.mailbox, String(settle)];
   if (options.dryRun) {
     return {
