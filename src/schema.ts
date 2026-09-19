@@ -36,13 +36,23 @@ export function assertKnownSchema(index: ReadOnlyIndex): void {
     );
   }
 
+  // A missing table or row is as unknown as a wrong number. Skipping the check
+  // when the row was absent meant a store that stopped recording its version
+  // was read as if it were version 4.
   if (!names.has("properties")) {
-    return;
+    throw new Error(
+      "Unknown envelope index schema: no properties table to read the version from. Refusing to guess column meanings.",
+    );
   }
   const version = index.get<{ value: string }>(
     `SELECT value FROM properties WHERE key = 'version'`,
   );
-  if (version && String(version.value) !== KNOWN_INDEX_MAJOR_VERSION) {
+  if (!version) {
+    throw new Error(
+      "Unknown envelope index schema: properties has no version row. Refusing to guess column meanings.",
+    );
+  }
+  if (String(version.value) !== KNOWN_INDEX_MAJOR_VERSION) {
     throw new Error(
       `Unknown envelope index schema version ${version.value} (expected ${KNOWN_INDEX_MAJOR_VERSION}). Refusing to guess column meanings.`,
     );

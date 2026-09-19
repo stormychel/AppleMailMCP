@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process";
 import { openIndex } from "../src/db.ts";
 import { listAccounts, listMailboxes } from "../src/mailboxes.ts";
 import { search } from "../src/search.ts";
-import { findMailStore, isInsideLiveMailStore } from "../src/store.ts";
+import { findMailStore, isInsideLiveMailStore, locateMailStore } from "../src/store.ts";
 import { createFixtureIndex } from "./fixture.ts";
 
 const fixture = createFixtureIndex();
@@ -28,15 +28,57 @@ after(() => {
 });
 
 describe("store detection", () => {
-  it("picks the highest V* directory and does not hard-code V10", () => {
+  function homeWith(...versions: string[]): string {
     const home = mkdtempSync(join(tmpdir(), "applemailmcp-home-"));
-    mkdirSync(join(home, "Library", "Mail", "V9", "MailData"), { recursive: true });
-    mkdirSync(join(home, "Library", "Mail", "V11", "MailData"), { recursive: true });
-    writeFileSync(join(home, "Library", "Mail", "V9", "MailData", "Envelope Index"), "");
-    writeFileSync(join(home, "Library", "Mail", "V11", "MailData", "Envelope Index"), "");
-    const store = findMailStore(home);
-    assert.equal(store.version, "V11");
-    rmSync(home, { recursive: true, force: true });
+    for (const version of versions) {
+      mkdirSync(join(home, "Library", "Mail", version, "MailData"), { recursive: true });
+      writeFileSync(join(home, "Library", "Mail", version, "MailData", "Envelope Index"), "");
+    }
+    return home;
+  }
+
+  it("locates the highest V* directory rather than hard-coding one", () => {
+    const home = homeWith("V9", "V11");
+    try {
+      assert.equal(locateMailStore(home).version, "V11");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("uses a known version when it is the highest", () => {
+    const home = homeWith("V9", "V10");
+    try {
+      assert.equal(findMailStore(home).version, "V10");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an unknown version instead of guessing at its layout (#38)", () => {
+    // V10 is right there, but Mail has moved on to V11; reading the stale
+    // V10 would be as wrong as guessing at V11's columns.
+    const home = homeWith("V10", "V11");
+    try {
+      assert.throws(() => findMailStore(home), /Unknown Mail store version V11 .*knows V10/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("still guards an unknown version's index against a hardlink", () => {
+    // findMailStore throws on V11; the guard must not read that as "no live
+    // store" and let SQLite open a hardlink to it in place.
+    const home = homeWith("V11");
+    const elsewhere = mkdtempSync(join(tmpdir(), "applemailmcp-out-"));
+    try {
+      const link = join(elsewhere, "innocent-looking-index");
+      linkSync(join(home, "Library", "Mail", "V11", "MailData", "Envelope Index"), link);
+      assert.ok(isInsideLiveMailStore(link, home));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   it("errors loudly when no V* directory exists", () => {

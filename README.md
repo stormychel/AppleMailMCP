@@ -150,7 +150,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 ### Stage 5 — hardening
 
 - [x] Schema-version detection — errors on an unknown `properties.version`, refusing to guess column meanings
-- [ ] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` row (Apple has bumped this before and will again)
+- [x] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` table or version row (Apple has bumped this before and will again). Only `V10` is known; the live-store guard still covers an unknown one
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [ ] Benchmarks: index search vs. the AppleScript equivalent
 - [ ] Optional Spotlight (`mdfind`) backend for full-text, which the index doesn't cover
@@ -493,13 +493,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 279 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 284 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 279 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 284 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
