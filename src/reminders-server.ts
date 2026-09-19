@@ -13,6 +13,7 @@ import { z } from "zod";
 import { parseRangeBound } from "./calendar/format.ts";
 import { getReminder, listReminderLists, searchReminders } from "./reminders/reminders.ts";
 import { openRemindersSession, type RemindersSession } from "./reminders/session.ts";
+import { createReminder, WRITE_ENV, writeEnabled } from "./reminders/write.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
 export const MCP_MAX_LIMIT = 50;
@@ -24,15 +25,25 @@ const READ_ONLY = {
   openWorldHint: false,
 } as const;
 
+const WRITES = {
+  readOnlyHint: false,
+  // Nothing existing is modified or removed — create_reminder only ever adds.
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
 const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 
 export function createRemindersServer(
   sessionFactory: () => RemindersSession = () => openRemindersSession(),
+  options: { enableWrite?: boolean; osascriptPath?: string } = {},
 ): McpServer {
+  const enableWrite = options.enableWrite ?? writeEnabled();
   const server = new McpServer({
     name: "applereminders",
-    version: "0.5.0",
-    title: "Apple Reminders (read-only)",
+    version: "0.6.0",
+    title: enableWrite ? "Apple Reminders" : "Apple Reminders (read-only)",
   });
 
   const withSession = async (fn: (session: RemindersSession) => Promise<unknown> | unknown) => {
@@ -127,8 +138,62 @@ export function createRemindersServer(
     async (args) => withSession((session) => getReminder(session, args.id)),
   );
 
+  // Registered, not merely refused: with the gate off the tool is absent from
+  // tools/list, so a model cannot decide to try it.
+  if (enableWrite) {
+    server.registerTool(
+      "create_reminder",
+      {
+        title: "Create Reminder",
+        description:
+          "Creates one reminder through Reminders.app, then reads it back from the local store and returns " +
+          "what was stored. Only adds; nothing existing is changed. Pass dryRun to validate and see exactly " +
+          "what would be created without writing.",
+        inputSchema: {
+          list: z
+            .string()
+            .optional()
+            .describe("Exact list name from list_reminder_lists. Refused if two lists share it. Use this or listId, not both."),
+          listId: z.string().optional().describe("List id (UUID) from list_reminder_lists"),
+          title: z.string().describe("Reminder title"),
+          notes: z.string().optional(),
+          due: z
+            .string()
+            .optional()
+            .describe("YYYY-MM-DD for an all-day reminder, or a local date-time such as 2026-09-21T09:00"),
+          priority: z.enum(["high", "medium", "low", "none"]).optional(),
+          flagged: z.boolean().optional(),
+          dryRun: z.boolean().optional().describe("Resolve and validate without creating anything"),
+        },
+        annotations: WRITES,
+      },
+      async (args) =>
+        withSession((session) =>
+          createReminder(
+            session,
+            {
+              list: args.list,
+              listId: args.listId,
+              title: args.title,
+              notes: args.notes,
+              due: args.due,
+              priority: args.priority,
+              flagged: args.flagged,
+            },
+            {
+              dryRun: args.dryRun === true,
+              osascriptPath: options.osascriptPath,
+              readBack: sessionFactory,
+            },
+          ),
+        ),
+    );
+  }
+
   return server;
 }
+
+export { WRITE_ENV };
 
 export async function startStdioServer(): Promise<void> {
   const server = createRemindersServer();
