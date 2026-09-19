@@ -10,7 +10,7 @@
 //
 
 import assert from "node:assert/strict";
-import { rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -64,6 +64,34 @@ describe("get_message with a body that cannot be read", () => {
       assert.match(message.note, /exists locally but could not be read/);
     });
   }
+
+  it("degrades when the body path is not a file, a fault in this message alone", async () => {
+    mkdirSync(ghostPath);
+    try {
+      const message = await getMessage(session.index, session.store, GHOST);
+      assert.equal(message.bodyStatus, "unavailable");
+      assert.match(message.bodyError ?? "", /EISDIR/);
+    } finally {
+      rmdirSync(ghostPath);
+    }
+  });
+
+  it("fails the call on a permission error instead of calling the body unreadable", async (t) => {
+    if (process.getuid?.() === 0) {
+      t.skip("root reads a mode-000 file anyway");
+      return;
+    }
+    // EACCES says the process has lost access, which is true of every message
+    // behind it. Degrading would spread one fault across many results.
+    writeFileSync(ghostPath, "10\nSubject: x\n");
+    chmodSync(ghostPath, 0o000);
+    try {
+      await assert.rejects(getMessage(session.index, session.store, GHOST), /Grant Full Disk Access/);
+    } finally {
+      chmodSync(ghostPath, 0o644);
+      unlinkSync(ghostPath);
+    }
+  });
 
   it("still says not found locally when there is no file at all", async () => {
     const message = await getMessage(session.index, session.store, GHOST);

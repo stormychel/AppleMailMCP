@@ -123,7 +123,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 - [x] Implement the ROWID → path derivation above, with the `.partial` fallback
 - [x] Parse `.emlx`: strip the length prefix, MIME-parse, prefer `text/plain`, fall back to HTML→text
-- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate a body that resolved. A body file that exists but cannot be parsed degrades to `unavailable` with its reason in `bodyError`, rather than failing the call
+- [x] Return `bodyStatus: "full" | "partial" | "unavailable"` — never silently truncate a body that resolved. A body file that exists but cannot be parsed degrades to `unavailable` with its reason in `bodyError`, rather than failing the call. A permission error or file-descriptor exhaustion still fails it, since those are about the process, not the message
 - [x] Handle multipart, quoted-printable, base64, non-UTF-8 charsets
 - [x] List attachment names/sizes without extracting by default
 - [x] Thread reconstruction via `conversation_id`
@@ -494,13 +494,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 272 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 274 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 272 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 274 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

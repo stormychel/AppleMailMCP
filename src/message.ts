@@ -10,6 +10,7 @@ import type { ReadOnlyIndex } from "./db.ts";
 import { readEmlxRfc822, resolveBodyFile } from "./emlx.ts";
 import { htmlToText } from "./html.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
+import { wrapIndexError } from "./schema.ts";
 import { search } from "./search.ts";
 import type { AttachmentInfo, BodyAvailability, MailStore, SearchRow } from "./types.ts";
 
@@ -28,6 +29,13 @@ export type MessageDetail = SearchRow & {
   /** Why a body file that exists could not be turned into text. */
   bodyError?: string;
 };
+
+/**
+ * Errors that say something about the process rather than the message. ENOENT
+ * is deliberately absent: a file removed between resolving and reading is this
+ * message's body going away, which "unavailable" describes correctly.
+ */
+const OPERATIONAL_CODES = new Set(["EACCES", "EPERM", "EMFILE", "ENFILE"]);
 
 export type ThreadResult = {
   conversationId: number;
@@ -54,12 +62,19 @@ export async function getMessage(
   // contract promises, rather than failing the whole call and hiding the
   // sender, subject and date the index already answered. The reason is kept
   // apart from "not found locally": the file is there, it just did not parse.
+  //
+  // Only for faults in this one message, though. A permission error or file
+  // descriptor exhaustion is about the process, not the message, and folding
+  // it in would scatter one operational fault across many "unreadable" results.
   let parsed: Awaited<ReturnType<typeof parseRfc822>> | null = null;
   let bodyError: string | null = null;
   if (resolved.path) {
     try {
       parsed = await parseRfc822(resolved.path);
     } catch (error) {
+      if (OPERATIONAL_CODES.has((error as { code?: string }).code ?? "")) {
+        throw wrapIndexError(error, `failed to read the body of message ${id}`);
+      }
       bodyError = error instanceof Error ? error.message : String(error);
     }
   }
