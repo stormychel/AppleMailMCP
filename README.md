@@ -141,7 +141,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 This is where blast radius appears. Nothing here ships until Stages 1–3 are solid.
 
-- [x] AppleScript bridge via `osascript` — this half cannot use the SQLite path. One runner (`src/osascript.ts`) now serves Mail, Calendar and Reminders: script on stdin, every value as argv, a 2-minute timeout, and plain-language errors for a missing Automation grant or app. `src/mail-bridge.ts` maps an index ROWID to the same message in Mail.app — verified on this Mac that Mail's AppleScript message `id` is the ROWID, the `imap://` account part is the AppleScript `account id`, and the decoded path addresses the mailbox, nested ones included; `local://` is an On My Mac mailbox. `applemail bridge-check --id <n>` asks Mail for that message, read-only. No write tool exists yet
+- [x] AppleScript bridge via `osascript` — this half cannot use the SQLite path. One runner (`src/osascript.ts`) now serves Mail, Calendar and Reminders: script on stdin, every value as argv, a 10-minute timeout (long enough to answer the first-run Automation prompt), and plain-language errors for a missing Automation grant or app. `src/mail-bridge.ts` maps an index ROWID to the same message in Mail.app — verified on this Mac that Mail's AppleScript message `id` is the ROWID, the `imap://` account part is the AppleScript `account id`, and the decoded path addresses the mailbox, nested ones included; `local://` is an On My Mac mailbox. `applemail bridge-check --id <n>` asks Mail for that message, read-only. No write tool exists yet
 - [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox`
 - [ ] **Draft-first default**: compose creates a draft; actually sending is a separate, explicitly-confirmed call
 - [ ] Config switch defaulting to read-only, so the write tools aren't even registered unless enabled
@@ -494,13 +494,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 297 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 298 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 297 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 298 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

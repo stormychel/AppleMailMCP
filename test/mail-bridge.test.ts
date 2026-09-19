@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { LOCATE_MESSAGE_HANDLER, mailMessageRef, probeMessage, refArgs } from "../src/mail-bridge.ts";
+import { LOCATE_MESSAGE_HANDLER, mailMessageRef, probeMessage } from "../src/mail-bridge.ts";
 import { runOsascript } from "../src/osascript.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "applemailmcp-bridge-"));
@@ -80,10 +80,17 @@ describe("probeMessage, through a stub osascript", () => {
     const probe = probeMessage(ref, { osascriptPath: s.path });
     assert.deepEqual(probe, { subject: "RE: Contact", sender: "clyde@example.com", read: true, flagged: false });
     assert.deepEqual(s.args(), ["ACC", 'Weird "name"', "42"]);
-    assert.deepEqual(s.args(), refArgs(ref));
     // The mailbox name only ever arrives as data.
     assert.equal(s.script().includes("Weird"), false);
     assert.ok(s.script().includes(LOCATE_MESSAGE_HANDLER.trim()));
+  });
+
+  it("sends an empty account for an On My Mac mailbox, which the handler reads as top-level", () => {
+    const s = stub("local", { stdout: "x\u001fy\u001ffalse\u001ftrue" });
+    const probe = probeMessage(mailMessageRef("local://FD5FD9EF/Outbox", 9), { osascriptPath: s.path });
+    assert.deepEqual(s.args(), ["", "Outbox", "9"]);
+    assert.equal(probe.flagged, true);
+    assert.ok(s.script().includes('if accountId is "" then'));
   });
 
   it("explains a message Mail.app no longer has where the index put it", () => {
@@ -120,7 +127,7 @@ describe("runOsascript", () => {
     const started = Date.now();
     assert.throws(
       () => runOsascript("return 1", [], { app: "Mail", osascriptPath: s.path, timeoutMs: 300 }),
-      /Mail did not answer within 300ms/,
+      /Mail did not answer within 300ms.*may still have completed: check Mail before retrying/,
     );
     assert.ok(Date.now() - started < 4000, "the timeout did not cut the call short");
   });

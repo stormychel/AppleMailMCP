@@ -10,11 +10,12 @@ import { spawnSync } from "node:child_process";
 export const DEFAULT_OSASCRIPT = "/usr/bin/osascript";
 
 /**
- * Long enough for the first-run Automation prompt, which osascript waits on
- * while the user reads it, and for an app to launch; short enough that a hung
- * app cannot hold a tool call open indefinitely.
+ * Ten minutes: the first-run Automation prompt blocks osascript until the user
+ * answers it, which can mean a trip into System Settings. Two minutes cut that
+ * off and reported a failure for an action that then went through. Still
+ * bounded, so a hung app cannot hold a tool call open forever.
  */
-export const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_TIMEOUT_MS = 600_000;
 
 export type RunOptions = {
   osascriptPath?: string;
@@ -44,9 +45,11 @@ export function runOsascript(script: string, args: string[], options: RunOptions
     const code = (result.error as NodeJS.ErrnoException).code;
     if (code === "ETIMEDOUT") {
       const ms = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      // Giving up on the script does not undo what it may already have done,
+      // so the caller is told to look before trying again.
       throw new Error(
-        `${options.app} did not answer within ${ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`}. ` +
-          `It may be showing a dialog or be busy; check the app and retry.`,
+        `${options.app} did not answer within ${formatDuration(ms)}. It may be waiting on a dialog or be busy. ` +
+          `The action may still have completed: check ${options.app} before retrying.`,
       );
     }
     throw new Error(`Could not run osascript: ${result.error.message}`);
@@ -56,6 +59,12 @@ export function runOsascript(script: string, args: string[], options: RunOptions
   }
   const out = (result.stdout ?? "").trim();
   return out.length > 0 ? out : null;
+}
+
+function formatDuration(ms: number): string {
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000} min`;
+  if (ms >= 1000) return `${Math.round(ms / 1000)}s`;
+  return `${ms}ms`;
 }
 
 export function explainOsascriptFailure(
