@@ -40,6 +40,8 @@ Options:
   --unflagged        Only unflagged messages
   --include-deleted  Include deleted = 1 rows (default: deleted = 0)
   --limit <n>        Max rows (default 50, hard cap 1000)
+                     Any option may be written --option=value, which also
+                     passes a value that itself begins with --
   --offset <n>       Character offset into decoded body (get)
   --max-body <n>     Max body characters to return (get)
   --help             Show this help
@@ -125,19 +127,35 @@ type Flags = {
 function parseFlags(argv: string[]): Flags {
   const flags: Flags = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    // `--flag=value` carries its value inline, so any value at all can be
+    // passed that way, including one that itself begins with `--`.
+    const eq = argv[i].startsWith("--") ? argv[i].indexOf("=") : -1;
+    const arg = eq > 0 ? argv[i].slice(0, eq) : argv[i];
+    const inline = eq > 0 ? argv[i].slice(eq + 1) : undefined;
+    let consumedInline = false;
     const next = (): string => {
+      if (inline !== undefined) {
+        consumedInline = true;
+        return inline;
+      }
       const value = argv[i + 1];
-      if (value === undefined || value.startsWith("-")) {
-        fail(`missing value for ${arg}`);
+      // Only a double dash marks the next word as a flag. Refusing every
+      // leading dash made `--subject -urgent` and a negative epoch impossible,
+      // while `--subject --limit 5` still has to fail rather than search for
+      // the subject "--limit".
+      if (value === undefined || value.startsWith("--")) {
+        fail(`missing value for ${arg}${value === undefined ? "" : ` (use ${arg}=${value} to pass it as the value)`}`);
       }
       i += 1;
       return value;
     };
-    const nextNumber = (label: string): number => {
+    // Checked here rather than left to the clamps downstream: once a single
+    // dash stopped meaning "missing value", `--limit -5` would otherwise run
+    // quietly with the default limit instead of failing on the typo.
+    const nextNumber = (label: string, min: number): number => {
       const value = Number(next());
-      if (!Number.isFinite(value)) {
-        fail(`${label} must be a number`);
+      if (!Number.isInteger(value) || value < min) {
+        fail(`${label} must be a whole number of at least ${min}`);
       }
       return value;
     };
@@ -146,7 +164,7 @@ function parseFlags(argv: string[]): Flags {
         flags.index = next();
         break;
       case "--id":
-        flags.id = nextNumber("--id");
+        flags.id = nextNumber("--id", 1);
         break;
       case "--from":
         flags.from = next();
@@ -167,13 +185,13 @@ function parseFlags(argv: string[]): Flags {
         flags.mailbox = next();
         break;
       case "--limit":
-        flags.limit = nextNumber("--limit");
+        flags.limit = nextNumber("--limit", 1);
         break;
       case "--offset":
-        flags.offset = nextNumber("--offset");
+        flags.offset = nextNumber("--offset", 0);
         break;
       case "--max-body":
-        flags.maxBody = nextNumber("--max-body");
+        flags.maxBody = nextNumber("--max-body", 1);
         break;
       case "--read":
         flags.read = true;
@@ -192,6 +210,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       default:
         fail(`unknown option: ${arg}`);
+    }
+    if (inline !== undefined && !consumedInline) {
+      fail(`${arg} takes no value`);
     }
   }
   if (flags.read && flags.unread) {
