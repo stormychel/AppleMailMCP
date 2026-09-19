@@ -10,6 +10,7 @@ import type { ReadOnlyIndex } from "./db.ts";
 import { readEmlxRfc822, resolveBodyFile } from "./emlx.ts";
 import { htmlToText } from "./html.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
+import { wrapIndexError } from "./schema.ts";
 import { search } from "./search.ts";
 import type { AttachmentInfo, BodyAvailability, MailStore, SearchRow } from "./types.ts";
 
@@ -25,7 +26,16 @@ export type MessageDetail = SearchRow & {
   nextOffset: number | null;
   attachments: AttachmentInfo[];
   note: string;
+  /** Why a body file that exists could not be turned into text. */
+  bodyError?: string;
 };
+
+/**
+ * Errors that say something about the process rather than the message. ENOENT
+ * is deliberately absent: a file removed between resolving and reading is this
+ * message's body going away, which "unavailable" describes correctly.
+ */
+const OPERATIONAL_CODES = new Set(["EACCES", "EPERM", "EMFILE", "ENFILE"]);
 
 export type ThreadResult = {
   conversationId: number;
@@ -47,23 +57,49 @@ export async function getMessage(
   }
   const row = found.messages[0];
   const resolved = store ? resolveBodyFile(store, id, row.mailbox) : { status: "unavailable" as const, path: null };
-  const parsed = resolved.path ? await parseRfc822(resolved.path) : null;
+
+  // A body that cannot be produced degrades to metadata, as the Stage 2
+  // contract promises, rather than failing the whole call and hiding the
+  // sender, subject and date the index already answered. The reason is kept
+  // apart from "not found locally": the file is there, it just did not parse.
+  //
+  // Only for faults in this one message, though. A permission error or file
+  // descriptor exhaustion is about the process, not the message, and folding
+  // it in would scatter one operational fault across many "unreadable" results.
+  let parsed: Awaited<ReturnType<typeof parseRfc822>> | null = null;
+  let bodyError: string | null = null;
+  if (resolved.path) {
+    try {
+      parsed = await parseRfc822(resolved.path);
+    } catch (error) {
+      if (OPERATIONAL_CODES.has((error as { code?: string }).code ?? "")) {
+        throw wrapIndexError(error, `failed to read the body of message ${id}`);
+      }
+      bodyError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  const status: BodyAvailability = bodyError ? "unavailable" : resolved.status;
   const attachments = parsed?.attachments ?? indexAttachments(index, id);
   const rawBody = parsed?.text ?? null;
   const sliced = sliceBody(rawBody, options.offset ?? 0, options.maxBodyChars ?? DEFAULT_BODY_CHARS);
 
   return {
     ...row,
-    "body-availability": resolved.status,
+    "body-availability": status,
     "has-attachments": row["has-attachments"] || attachments.length > 0,
-    bodyStatus: resolved.status,
+    bodyStatus: status,
     body: sliced.body,
     bodyLength: sliced.bodyLength,
     bodyOffset: sliced.bodyOffset,
     bodyTruncated: sliced.bodyTruncated,
     nextOffset: sliced.nextOffset,
     attachments,
-    note: resolved.status === "unavailable" ? NOT_FOUND_LOCALLY : found.note,
+    note: bodyError
+      ? `The body file exists locally but could not be read: ${bodyError}`
+      : status === "unavailable"
+        ? NOT_FOUND_LOCALLY
+        : found.note,
+    ...(bodyError ? { bodyError } : {}),
   };
 }
 
