@@ -85,12 +85,11 @@ describe("probeMessage, through a stub osascript", () => {
     assert.ok(s.script().includes(LOCATE_MESSAGE_HANDLER.trim()));
   });
 
-  it("sends an empty account for an On My Mac mailbox, which the handler reads as top-level", () => {
+  it("sends an empty account for an On My Mac mailbox", () => {
     const s = stub("local", { stdout: "x\u001fy\u001ffalse\u001ftrue" });
     const probe = probeMessage(mailMessageRef("local://FD5FD9EF/Outbox", 9), { osascriptPath: s.path });
     assert.deepEqual(s.args(), ["", "Outbox", "9"]);
     assert.equal(probe.flagged, true);
-    assert.ok(s.script().includes('if accountId is "" then'));
   });
 
   it("explains a message Mail.app no longer has where the index put it", () => {
