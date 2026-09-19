@@ -12,6 +12,13 @@ import type { MailStore } from "./types.ts";
 
 const VERSION_DIR = /^V\d+$/;
 
+/**
+ * Store layouts this code has been verified against. A new `V*` directory is
+ * Apple changing the layout, and the columns read here may not mean what they
+ * did — so it is an error until someone checks it, not a guess.
+ */
+export const KNOWN_STORE_VERSIONS: readonly string[] = ["V10"];
+
 export function mailRootForHome(home: string = homedir()): string {
   return join(home, "Library", "Mail");
 }
@@ -30,7 +37,10 @@ export function isInsideLiveMailStore(path: string, home: string = homedir()): b
 
 function sharesInodeWithLiveIndex(absolutePath: string, home: string): boolean {
   // The version directory is discovered, never assumed — V10 today, V11 next.
-  return sharesInodeWith(absolutePath, () => sqliteFamily(findMailStore(home).indexPath));
+  // locateMailStore, not findMailStore: an unrecognised version must still be
+  // guarded. findMailStore throws on one, and a throw here reads as "no live
+  // store", which would let SQLite open a hardlink to it in place.
+  return sharesInodeWith(absolutePath, () => sqliteFamily(locateMailStore(home).indexPath));
 }
 
 /**
@@ -114,7 +124,24 @@ export function canonicalPath(path: string): string {
   }
 }
 
+/** The live store, refusing a `V*` layout nobody has verified. */
 export function findMailStore(home: string = homedir()): MailStore {
+  const store = locateMailStore(home);
+  if (!KNOWN_STORE_VERSIONS.includes(store.version)) {
+    throw new Error(
+      `Unknown Mail store version ${store.version} at ${store.versionDir} ` +
+        `(this code knows ${KNOWN_STORE_VERSIONS.join(", ")}). Apple has changed the store layout; ` +
+        `refusing to guess what its columns mean.`,
+    );
+  }
+  return store;
+}
+
+/**
+ * The newest `V*` store, whatever its version. Used on its own only where the
+ * answer must not depend on recognising the version: the live-store guard.
+ */
+export function locateMailStore(home: string = homedir()): MailStore {
   const mailRoot = mailRootForHome(home);
   if (!existsSync(mailRoot)) {
     throw new Error(`Mail store not found at ${mailRoot}`);

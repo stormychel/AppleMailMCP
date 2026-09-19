@@ -145,6 +145,25 @@ describe("schema / open failures", () => {
     rmSync(isolated.dir, { recursive: true, force: true });
   });
 
+  for (const [label, mutate, expected] of [
+    ["no version row", "DELETE FROM properties WHERE key = 'version'", /properties has no version row/],
+    ["no properties table", "DROP TABLE properties", /no properties table/],
+  ] as const) {
+    it(`errors clearly when the index has ${label} (#38)`, () => {
+      // Skipping the check when the row was absent read an unversioned store
+      // as if it were version 4.
+      const isolated = createFixtureIndex();
+      const db = new DatabaseSync(isolated.indexPath);
+      db.exec(mutate);
+      db.close();
+      try {
+        assert.throws(() => openSession({ indexPath: isolated.indexPath }), expected);
+      } finally {
+        rmSync(isolated.dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("errors clearly when the index file is missing", () => {
     assert.throws(
       () => openSession({ indexPath: "/tmp/applemailmcp-does-not-exist-index" }),
