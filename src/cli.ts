@@ -6,7 +6,8 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { parseDateInput } from "./format.ts";
+import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
+import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
@@ -17,6 +18,7 @@ const USAGE = `Usage:
   applemail search [options]
   applemail get --id <n> [options]
   applemail thread --id <n> [options]
+  applemail bridge-check --id <n>
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -89,6 +91,21 @@ async function main(): Promise<void> {
         fail("--id is required for thread");
       }
       printJson(getThread(session.index, session.store, flags.id, { limit: flags.limit }));
+      return;
+    }
+    if (command === "bridge-check") {
+      // Read-only. Asks Mail.app for the message the index knows by this id,
+      // so the path every future write takes can be checked end to end.
+      if (flags.id === undefined) {
+        fail("--id is required for bridge-check");
+      }
+      const found = search(session.index, { id: flags.id, includeDeleted: true, limit: 1 }, { store: session.store });
+      const row = found.messages[0];
+      if (!row) {
+        fail(`Message ${flags.id}: ${NOT_FOUND_LOCALLY}`);
+      }
+      const ref = mailMessageRef(row.mailbox, flags.id);
+      printJson({ index: { subject: row.subject, mailbox: row.mailbox }, ref, mail: probeMessage(ref) });
       return;
     }
     if (command === "list-mailboxes") {
