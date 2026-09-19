@@ -188,6 +188,12 @@ function isBooleanText(value: string | undefined): boolean {
 }
 
 function explainWriteFailure(message: string): string | null {
+  if (/Move outcome unknown/i.test(message)) {
+    return (
+      `${message}. Mail.app raised an error while moving the message, so it may or may not have moved. ` +
+      "Search for it before retrying; its id changes if it did move."
+    );
+  }
   if (/Message-ID mismatch/i.test(message)) {
     return (
       `${message}. Mail.app has a different message under this id than the index does — ` +
@@ -295,7 +301,9 @@ export function moveMessage(
     throw new Error(`Message ${id} is already in ${destination.url}.`);
   }
 
-  const settle = options.settleSeconds ?? MOVE_SETTLE_SECONDS;
+  // At least one second: at zero the script would not look even once, and
+  // report every move as having no known new id.
+  const settle = Math.max(1, Math.floor(options.settleSeconds ?? MOVE_SETTLE_SECONDS));
   const args = [...refArgs(target.ref), target.messageIdHeader, to.mailbox, String(settle)];
   if (options.dryRun) {
     return {
@@ -372,17 +380,29 @@ on run argv
       set destinationMailbox to mailbox destinationName of account id accountId
     end if
     set existingIds to id of (messages of destinationMailbox whose message id is expectedHeader)
-    move theMessage to destinationMailbox
-    set waited to 0
-    repeat while waited < settleSeconds * 2
-      set candidates to (messages of destinationMailbox whose message id is expectedHeader)
-      repeat with candidate in candidates
-        set candidateId to id of candidate
-        if existingIds does not contain candidateId then return candidateId as text
+    -- Past this point the message may already have moved, so no error may
+    -- read as a plain failure: that would invite a retry with a dead id, or a
+    -- second move of a message that already went.
+    try
+      move theMessage to destinationMailbox
+    on error moveError
+      error "Move outcome unknown: " & moveError
+    end try
+    try
+      set waited to 0
+      repeat while waited < settleSeconds * 2
+        set candidates to (messages of destinationMailbox whose message id is expectedHeader)
+        repeat with candidate in candidates
+          set candidateId to id of candidate
+          if existingIds does not contain candidateId then return candidateId as text
+        end repeat
+        delay 0.5
+        set waited to waited + 1
       end repeat
-      delay 0.5
-      set waited to waited + 1
-    end repeat
+    on error
+      -- The move call returned, so the message went; only its new id is unknown.
+      return "moved"
+    end try
   end tell
   return "moved"
 end run

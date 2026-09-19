@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { moveMessage, resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
+import { MOVE_SCRIPT, moveMessage, resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
 import { createMailServer } from "../src/server.ts";
 import { openSession } from "../src/session.ts";
 import { createFixtureIndex } from "./fixture.ts";
@@ -318,6 +318,32 @@ describe("moveMessage", () => {
         /unexpected answer.*unknown whether message 10 moved/,
       );
     }
+  });
+
+  it("says a move that errored may have happened, so it is not blindly retried", () => {
+    const s = stub("move-unknown", {
+      stderr: "execution error: Move outcome unknown: Mail got an error: AppleEvent timed out. (-2700)",
+      status: 1,
+    });
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+      /may or may not have moved\. Search for it before retrying/,
+    );
+  });
+
+  it("waits at least one second, however small the settle time asked for", () => {
+    for (const settleSeconds of [0, -5, 0.4]) {
+      const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds }));
+      assert.equal(result.arguments?.[5], "1", `settleSeconds ${settleSeconds}`);
+    }
+  });
+
+  it("guards the move and the wait separately inside the script", () => {
+    // The stub never runs AppleScript, so this is the one place the script's
+    // own structure is pinned: an error from the move must be labelled, and
+    // an error while waiting must still report the move as done.
+    assert.match(MOVE_SCRIPT, /on error moveError\s+error "Move outcome unknown: "/);
+    assert.match(MOVE_SCRIPT, /on error\s+-- The move call returned[^\n]*\n\s+return "moved"/);
   });
 
   it("explains a Message-ID mismatch as a stale id, with nothing moved", () => {
