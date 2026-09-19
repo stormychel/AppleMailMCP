@@ -14,6 +14,7 @@ import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
+import { setFlag, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
@@ -26,13 +27,25 @@ const READ_ONLY = {
   openWorldHint: false,
 } as const;
 
+const WRITES = {
+  readOnlyHint: false,
+  // Flagging only toggles a status and is undone by the opposite call.
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
 const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 
-export function createMailServer(sessionFactory: () => MailSession = () => openSession()): McpServer {
+export function createMailServer(
+  sessionFactory: () => MailSession = () => openSession(),
+  options: { enableWrite?: boolean; osascriptPath?: string } = {},
+): McpServer {
+  const enableWrite = options.enableWrite ?? writeEnabled();
   const server = new McpServer({
     name: "applemail",
-    version: "0.3.0",
-    title: "Apple Mail (read-only)",
+    version: "0.4.0",
+    title: enableWrite ? "Apple Mail" : "Apple Mail (read-only)",
   });
 
   const withSession = async (fn: (session: MailSession) => Promise<unknown> | unknown) => {
@@ -160,8 +173,39 @@ export function createMailServer(sessionFactory: () => MailSession = () => openS
     async () => withSession((session) => ({ accounts: listAccounts(session.index) })),
   );
 
+  // Registered, not merely refused: with the gate off, no write tool is in
+  // tools/list, so a model cannot decide to try one (#23).
+  if (enableWrite) {
+    server.registerTool(
+      "flag_message",
+      {
+        title: "Flag Message",
+        description:
+          "Flags or unflags one message through Mail.app. Before changing anything it confirms Mail's copy " +
+          "has the Message-ID the index recorded, and refuses on a mismatch. Returns the flag as Mail now " +
+          "reports it. Undo with the opposite value. dryRun resolves the target from the index only; it does not " +
+          "contact Mail.app, so it cannot catch a Message-ID mismatch.",
+        inputSchema: {
+          id: z.number().int().positive().describe("messages.ROWID from search_mail"),
+          flagged: z.boolean().describe("true to flag, false to unflag"),
+          dryRun: z.boolean().optional().describe("Resolve the target from the index without contacting Mail.app"),
+        },
+        annotations: WRITES,
+      },
+      async (args) =>
+        withSession((session) =>
+          setFlag(session.index, args.id, args.flagged, {
+            dryRun: args.dryRun === true,
+            osascriptPath: options.osascriptPath,
+          }),
+        ),
+    );
+  }
+
   return server;
 }
+
+export { WRITE_ENV };
 
 export async function startStdioServer(): Promise<void> {
   const server = createMailServer();

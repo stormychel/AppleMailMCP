@@ -56,7 +56,13 @@ export function createFixtureIndex(dir?: string): Fixture {
       flagged INTEGER NOT NULL DEFAULT 0,
       deleted INTEGER NOT NULL DEFAULT 0,
       conversation_id INTEGER NOT NULL DEFAULT 0,
-      size INTEGER NOT NULL DEFAULT 0
+      size INTEGER NOT NULL DEFAULT 0,
+      global_message_id INTEGER
+    );
+    CREATE TABLE message_global_data (
+      ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER,
+      message_id_header TEXT COLLATE BINARY
     );
     CREATE TABLE recipients (
       ROWID INTEGER PRIMARY KEY,
@@ -97,6 +103,10 @@ export function createFixtureIndex(dir?: string): Fixture {
       (3, 12, 2, 0, 0);
     INSERT INTO attachments (ROWID, message, attachment_id, name) VALUES
       (1, 10, 'a1', 'form.pdf');
+    -- Stored with angle brackets, as Mail writes it; message 11 has none.
+    INSERT INTO message_global_data (ROWID, message_id, message_id_header) VALUES
+      (500, 1, '<alerts-10@apple.com>');
+    UPDATE messages SET global_message_id = 500 WHERE ROWID = 10;
   `);
   db.close();
   return { dir: root, indexPath };

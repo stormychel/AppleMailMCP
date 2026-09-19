@@ -8,6 +8,7 @@
 
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
+import { setFlag, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
@@ -19,6 +20,8 @@ const USAGE = `Usage:
   applemail get --id <n> [options]
   applemail thread --id <n> [options]
   applemail bridge-check --id <n>
+  applemail flag --id <n> [--dry-run]      (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail unflag --id <n> [--dry-run]    (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -108,6 +111,16 @@ async function main(): Promise<void> {
       printJson({ index: { subject: row.subject, mailbox: row.mailbox }, ref, mail: probeMessage(ref) });
       return;
     }
+    if (command === "flag" || command === "unflag") {
+      if (!flags.dryRun && !writeEnabled()) {
+        fail(`writing is disabled. Set ${WRITE_ENV}=1 to allow it, or pass --dry-run to see what would change.`);
+      }
+      if (flags.id === undefined) {
+        fail(`--id is required for ${command}`);
+      }
+      printJson(setFlag(session.index, flags.id, command === "flag", { dryRun: flags.dryRun === true }));
+      return;
+    }
     if (command === "list-mailboxes") {
       printJson({ mailboxes: listMailboxes(session.index) });
       return;
@@ -139,6 +152,7 @@ type Flags = {
   limit?: number;
   offset?: number;
   maxBody?: number;
+  dryRun?: boolean;
 };
 
 function parseFlags(argv: string[]): Flags {
@@ -224,6 +238,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--include-deleted":
         flags.includeDeleted = true;
+        break;
+      case "--dry-run":
+        flags.dryRun = true;
         break;
       default:
         fail(`unknown option: ${arg}`);
