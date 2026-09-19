@@ -183,4 +183,41 @@ describe("cli", () => {
     assert.equal(body.count, 1);
     assert.equal(body.messages[0].subject, "Critical Alerts entitlement");
   });
+
+  // #37: every value beginning with a dash used to be refused as a missing one.
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, ["src/cli.ts", "search", "--index", fixture.indexPath, ...args], {
+      encoding: "utf8",
+      cwd: join(import.meta.dirname, ".."),
+    });
+
+  it("accepts a value that begins with a single dash", () => {
+    const subject = cli("--subject", "-urgent");
+    assert.equal(subject.status, 0, subject.stderr);
+    assert.equal(JSON.parse(subject.stdout).count, 0);
+    // A negative epoch: before 1970, so nothing in the fixture matches.
+    const epoch = cli("--before", "-86400");
+    assert.equal(epoch.status, 0, epoch.stderr);
+    assert.equal(JSON.parse(epoch.stdout).count, 0);
+  });
+
+  it("still refuses a following flag as a value, and points at the = form", () => {
+    const ran = cli("--subject", "--limit", "5");
+    assert.equal(ran.status, 1);
+    assert.match(ran.stderr, /missing value for --subject \(use --subject=--limit/);
+  });
+
+  it("takes any value through --option=value", () => {
+    const ran = cli("--subject=Critical Alerts", "--limit=1");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout).messages[0].subject, "Critical Alerts entitlement");
+    const dashed = cli("--subject=--limit");
+    assert.equal(dashed.status, 0, dashed.stderr);
+  });
+
+  it("refuses a value on a flag that takes none", () => {
+    const ran = cli("--unread=yes");
+    assert.equal(ran.status, 1);
+    assert.match(ran.stderr, /--unread takes no value/);
+  });
 });

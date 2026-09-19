@@ -14,6 +14,13 @@ export function epochToIso(epoch: number | null | undefined): string | null {
 
 export function parseDateInput(value: string): number {
   const trimmed = value.trim();
+  // A negative epoch has to be caught before Date.parse sees it: "-86400"
+  // parses as the year 86399, so a bound meant for 1969 silently matched
+  // everything instead.
+  if (/^-\d+$/.test(trimmed)) {
+    const asNumber = Number(trimmed);
+    return asNumber < -1e12 ? Math.floor(asNumber / 1000) : asNumber;
+  }
   if (/^\d+$/.test(trimmed)) {
     // A compact date is far more likely than an epoch of the same shape:
     // "20240101" as seconds is August 1970, which silently matches everything.

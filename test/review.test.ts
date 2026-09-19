@@ -387,6 +387,10 @@ test("a compact date is read as a date, not an epoch", () => {
   assert.equal(parseDateInput("1700000000"), 1700000000);
   assert.equal(parseDateInput("1700000000000"), 1700000000);
   assert.throws(() => parseDateInput("20241399"), /Invalid date/);
+  // #37: a negative epoch used to reach Date.parse, which reads "-86400" as
+  // the year 86399.
+  assert.equal(parseDateInput("-86400"), -86400);
+  assert.equal(parseDateInput("-86400000000000"), -86400000000);
 });
 
 test("html entities decode once, and astral characters survive", () => {
