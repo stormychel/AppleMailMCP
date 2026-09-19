@@ -221,6 +221,8 @@ describe("cli", () => {
       ["--limit", "0", 1],
       ["--limit", "1.5", 1],
       ["--id", "-1", 1],
+      ["--offset", "-3", 0],
+      ["--max-body", "-5", 1],
     ] as const) {
       const ran = cli(flag, value);
       assert.equal(ran.status, 1, `${flag} ${value} was accepted`);
