@@ -1,0 +1,183 @@
+//
+//  mail-write.test.ts
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 19/09/2026.
+//
+
+import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { resolveWriteTarget, setFlag, writeEnabled } from "../src/mail-write.ts";
+import { createMailServer } from "../src/server.ts";
+import { openSession } from "../src/session.ts";
+import { createFixtureIndex } from "./fixture.ts";
+
+const fixture = createFixtureIndex();
+const scratch = mkdtempSync(join(tmpdir(), "applemailmcp-mailwrite-"));
+const open = () => openSession({ indexPath: fixture.indexPath });
+
+after(() => {
+  rmSync(fixture.dir, { recursive: true, force: true });
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+function stub(name: string, reply: { stdout?: string; stderr?: string; status?: number }) {
+  const path = join(scratch, `${name}.sh`);
+  const argLog = join(scratch, `${name}.args`);
+  writeFileSync(
+    path,
+    `#!/bin/sh\ncat > /dev/null\nif [ "$1" = "-" ]; then shift; fi\n: > "${argLog}"\n` +
+      `for a in "$@"; do printf '%s\\n' "$a" >> "${argLog}"; done\n` +
+      `printf '%s' '${reply.stdout ?? ""}'\nprintf '%s' '${reply.stderr ?? ""}' >&2\nexit ${reply.status ?? 0}\n`,
+  );
+  chmodSync(path, 0o755);
+  return { path, args: () => readFileSync(argLog, "utf8").split("\n").slice(0, -1) };
+}
+
+function withIndex<T>(fn: (index: ReturnType<typeof open>["index"]) => T): T {
+  const session = open();
+  try {
+    return fn(session.index);
+  } finally {
+    session.close();
+  }
+}
+
+describe("mail write gate (#23)", () => {
+  it("is off unless explicitly enabled", () => {
+    assert.equal(writeEnabled({}), false);
+    assert.equal(writeEnabled({ APPLEMAIL_ENABLE_WRITE: "" }), false);
+    assert.equal(writeEnabled({ APPLEMAIL_ENABLE_WRITE: "0" }), false);
+    assert.equal(writeEnabled({ APPLEMAIL_ENABLE_WRITE: "1" }), true);
+    assert.equal(writeEnabled({ APPLEMAIL_ENABLE_WRITE: "true" }), true);
+    // Another server's switch does not open this one.
+    assert.equal(writeEnabled({ APPLECAL_ENABLE_WRITE: "1", APPLEREM_ENABLE_WRITE: "1" }), false);
+  });
+
+  async function tools(enableWrite: boolean) {
+    const server = createMailServer(open, { enableWrite });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mailwrite-tests", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    return { client, list: (await client.listTools()).tools };
+  }
+
+  it("registers no write tool when off", async () => {
+    const { client, list } = await tools(false);
+    try {
+      assert.deepEqual(list.map((t) => t.name).sort(), [
+        "get_message",
+        "get_thread",
+        "list_accounts",
+        "list_mailboxes",
+        "search_mail",
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("registers flag_message when on, annotated as a write", async () => {
+    const { client, list } = await tools(true);
+    try {
+      const flag = list.find((t) => t.name === "flag_message");
+      assert.ok(flag, "flag_message missing with the gate on");
+      assert.equal(flag.annotations?.readOnlyHint, false);
+      assert.equal(flag.annotations?.destructiveHint, false);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("resolveWriteTarget", () => {
+  it("resolves the mailbox and the Message-ID header, without its angle brackets", () => {
+    const target = withIndex((index) => resolveWriteTarget(index, 10));
+    assert.deepEqual(target, {
+      ref: { accountId: "AAA-111", mailbox: "INBOX", id: 10 },
+      messageIdHeader: "alerts-10@apple.com",
+    });
+  });
+
+  it("refuses a message with no Message-ID to check against", () => {
+    assert.throws(() => withIndex((index) => resolveWriteTarget(index, 11)), /no Message-ID header/);
+  });
+
+  it("refuses a deleted message and an unknown id", () => {
+    assert.throws(() => withIndex((index) => resolveWriteTarget(index, 12)), /is deleted/);
+    assert.throws(() => withIndex((index) => resolveWriteTarget(index, 999)), /not found locally/);
+  });
+
+  it("refuses when the index has no message_global_data table at all", () => {
+    const bare = createFixtureIndex();
+    const db = new DatabaseSync(bare.indexPath);
+    db.exec("DROP TABLE message_global_data");
+    db.close();
+    try {
+      const session = openSession({ indexPath: bare.indexPath });
+      try {
+        assert.throws(() => resolveWriteTarget(session.index, 10), /no message_global_data table/);
+      } finally {
+        session.close();
+      }
+    } finally {
+      rmSync(bare.dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("setFlag, through a stub osascript", () => {
+  it("sends the locate triple, the expected Message-ID and the wanted flag as argv", () => {
+    const s = stub("flag", { stdout: "false\u001ftrue" });
+    const result = withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path }));
+    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1"]);
+    assert.deepEqual(result, { id: 10, dryRun: false, flagged: true, changed: true, note: "Flagged in Mail.app." });
+  });
+
+  it("reports the flag Mail holds, and says when nothing had to change", () => {
+    const s = stub("noop", { stdout: "false\u001ffalse" });
+    const result = withIndex((index) => setFlag(index, 10, false, { osascriptPath: s.path }));
+    assert.equal(result.changed, false);
+    assert.equal(result.note, "Already unflagged; nothing changed.");
+    assert.equal(s.args()[4], "0");
+  });
+
+  it("explains a Message-ID mismatch as a stale id, with nothing changed", () => {
+    const s = stub("mismatch", { stderr: "execution error: Message-ID mismatch for id 10 (-2700)", status: 1 });
+    assert.throws(
+      () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path })),
+      /index may have been rebuilt.*Nothing was changed/,
+    );
+  });
+
+  it("does not run osascript at all on a dry run", () => {
+    const result = withIndex((index) => setFlag(index, 10, true, { dryRun: true, osascriptPath: "/nonexistent" }));
+    assert.equal(result.dryRun, true);
+    assert.equal(result.changed, null);
+    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1"]);
+  });
+
+  it("flags through the MCP tool when the gate is on", async () => {
+    const s = stub("mcp", { stdout: "false\u001ftrue" });
+    const server = createMailServer(open, { enableWrite: true, osascriptPath: s.path });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mailwrite-tests", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      const result = (await client.callTool({ name: "flag_message", arguments: { id: 10, flagged: true } })) as {
+        isError?: boolean;
+        content: { text: string }[];
+      };
+      assert.notEqual(result.isError, true);
+      assert.equal(JSON.parse(result.content[0].text).flagged, true);
+    } finally {
+      await client.close();
+    }
+  });
+});
