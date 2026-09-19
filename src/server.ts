@@ -14,7 +14,7 @@ import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
-import { setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import { moveMessage, setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
@@ -32,6 +32,15 @@ const WRITES = {
   // Flag and read status are toggles, undone by the opposite call.
   destructiveHint: false,
   idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const MOVES = {
+  readOnlyHint: false,
+  // Nothing is removed — the message changes mailbox and can be moved back —
+  // but repeating the call is not a no-op: the id it was given stops existing.
+  destructiveHint: false,
+  idempotentHint: false,
   openWorldHint: false,
 } as const;
 
@@ -219,6 +228,32 @@ export function createMailServer(
       async (args) =>
         withSession((session) =>
           setRead(session.index, args.id, args.read, {
+            dryRun: args.dryRun === true,
+            osascriptPath: options.osascriptPath,
+          }),
+        ),
+    );
+
+    server.registerTool(
+      "move_to_mailbox",
+      {
+        title: "Move to Mailbox",
+        description:
+          "Moves one message to another mailbox of the same account through Mail.app, after the same " +
+          "Message-ID check as flag_message. Mail files a moved message as a new one, so the id you pass stops " +
+          "working: the result's newId is the message's id from now on, and moving newId back undoes it. " +
+          "newId is null when the move happened but the message had not appeared in the destination yet — " +
+          "search for it then, do not move it again. Moves between accounts are refused.",
+        inputSchema: {
+          id: z.number().int().positive().describe("messages.ROWID from search_mail"),
+          mailbox: z.string().describe("Destination mailbox url, exactly as list_mailboxes returns it"),
+          dryRun: z.boolean().optional().describe("Resolve both ends from the index without contacting Mail.app"),
+        },
+        annotations: MOVES,
+      },
+      async (args) =>
+        withSession((session) =>
+          moveMessage(session.index, args.id, args.mailbox, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
           }),

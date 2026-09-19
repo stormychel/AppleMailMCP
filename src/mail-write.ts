@@ -235,3 +235,157 @@ end run
 ${LOCATE_MESSAGE_HANDLER}`;
 
 export { SET_STATUS_SCRIPT };
+
+export type MoveResult = {
+  id: number;
+  dryRun: boolean;
+  from: string;
+  to: string;
+  /**
+   * The message's id in the destination. Mail files a moved message as a new
+   * one, so the old id stops working; null when the move happened but the
+   * message had not appeared in the destination yet.
+   */
+  newId: number | null;
+  note: string;
+  arguments?: string[];
+};
+
+/** How long to wait for a moved message to appear in its destination. Four seconds on the development store. */
+export const MOVE_SETTLE_SECONDS = 20;
+
+/**
+ * Moves one message to another mailbox of the same account, through Mail.app.
+ *
+ * Checked on this Mac on 2026-09-19 with a move to Archive and back: Mail
+ * files a moved message as a new one (128698 became 128699, then 128700), the
+ * Message-ID header survives, and the copy took about four seconds to appear.
+ * So the result carries the new id, found in the destination by Message-ID —
+ * the id the caller had is dead after the move.
+ *
+ * The destination is the exact `url` list_mailboxes returns, so a mailbox is
+ * never picked by a partial name. Moves across accounts are refused: Mail does
+ * those as a copy and a delete between two servers, which is a different
+ * operation with its own ways to fail half-way.
+ */
+export function moveMessage(
+  index: ReadOnlyIndex,
+  id: number,
+  destinationUrl: string,
+  options: WriteOptions & { settleSeconds?: number } = {},
+): MoveResult {
+  const target = resolveWriteTarget(index, id);
+  const from = index.get<{ url: string }>(
+    `SELECT mb.url AS url FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox WHERE m.ROWID = ?`,
+    [id],
+  )!.url;
+  const destination = index.get<{ url: string }>(`SELECT url FROM mailboxes WHERE url = ?`, [destinationUrl]);
+  if (!destination) {
+    throw new Error(`No mailbox with url ${destinationUrl}. Pass a url exactly as list_mailboxes returns it.`);
+  }
+  // Only the account and mailbox are needed; the id is a placeholder.
+  const to = mailMessageRef(destination.url, 1);
+  if (to.accountId !== target.ref.accountId) {
+    throw new Error(
+      "Moving between accounts is not supported: Mail does it as a copy and a delete across servers. " +
+        "Pick a mailbox in the message's own account.",
+    );
+  }
+  if (to.mailbox === target.ref.mailbox) {
+    throw new Error(`Message ${id} is already in ${destination.url}.`);
+  }
+
+  const settle = options.settleSeconds ?? MOVE_SETTLE_SECONDS;
+  const args = [...refArgs(target.ref), target.messageIdHeader, to.mailbox, String(settle)];
+  if (options.dryRun) {
+    return {
+      id,
+      dryRun: true,
+      from,
+      to: destination.url,
+      newId: null,
+      note: "Dry run — nothing was moved, and Mail.app was not contacted: the Message-ID is only checked on a real run.",
+      arguments: args,
+    };
+  }
+  const out = runOsascript(MOVE_SCRIPT, args, {
+    app: "Mail",
+    osascriptPath: options.osascriptPath,
+    timeoutMs: options.timeoutMs,
+    explain: explainWriteFailure,
+  });
+  // The script prints the new id, or "moved" when the move happened but the
+  // copy had not shown up within the settle time. Anything else means the
+  // answer cannot be trusted either way.
+  const answer = (out ?? "").trim();
+  if (answer === "moved") {
+    return {
+      id,
+      dryRun: false,
+      from,
+      to: destination.url,
+      newId: null,
+      note:
+        `Moved, but it had not appeared in the destination after ${settle}s, so its new id is not known yet. ` +
+        "Search for it rather than moving it again.",
+    };
+  }
+  if (!/^\d+$/.test(answer)) {
+    throw new Error(
+      `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so it is unknown whether message ${id} moved. ` +
+        "Check the message in Mail before retrying.",
+    );
+  }
+  return {
+    id,
+    dryRun: false,
+    from,
+    to: destination.url,
+    newId: Number(answer),
+    note: `Moved. Its id is now ${answer}; ${id} no longer refers to it. Move ${answer} back to undo.`,
+  };
+}
+
+/**
+ * argv: the locate triple, expected Message-ID, destination mailbox (in the
+ * same account), seconds to wait for it to arrive. Copies already in the
+ * destination with the same Message-ID are noted first, so the one returned is
+ * the copy this move made.
+ */
+const MOVE_SCRIPT = `
+on run argv
+  set accountId to item 1 of argv
+  set theMessage to locateMessage(accountId, item 2 of argv, (item 3 of argv) as integer)
+  set expectedHeader to item 4 of argv
+  set destinationName to item 5 of argv
+  set settleSeconds to (item 6 of argv) as integer
+  tell application "Mail"
+    set actualHeader to message id of theMessage
+  end tell
+  considering case
+    if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
+  end considering
+  tell application "Mail"
+    if accountId is "" then
+      set destinationMailbox to mailbox destinationName
+    else
+      set destinationMailbox to mailbox destinationName of account id accountId
+    end if
+    set existingIds to id of (messages of destinationMailbox whose message id is expectedHeader)
+    move theMessage to destinationMailbox
+    set waited to 0
+    repeat while waited < settleSeconds * 2
+      set candidates to (messages of destinationMailbox whose message id is expectedHeader)
+      repeat with candidate in candidates
+        set candidateId to id of candidate
+        if existingIds does not contain candidateId then return candidateId as text
+      end repeat
+      delay 0.5
+      set waited to waited + 1
+    end repeat
+  end tell
+  return "moved"
+end run
+${LOCATE_MESSAGE_HANDLER}`;
+
+export { MOVE_SCRIPT };

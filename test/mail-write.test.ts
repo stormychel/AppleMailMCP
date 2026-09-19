@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
+import { moveMessage, resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
 import { createMailServer } from "../src/server.ts";
 import { openSession } from "../src/session.ts";
 import { createFixtureIndex } from "./fixture.ts";
@@ -84,9 +84,14 @@ describe("mail write gate (#23)", () => {
     }
   });
 
-  it("registers flag_message and mark_read when on, annotated as writes", async () => {
+  it("registers flag_message, mark_read and move_to_mailbox when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {
+      const move = list.find((t) => t.name === "move_to_mailbox");
+      assert.ok(move, "move_to_mailbox missing with the gate on");
+      // Repeating a move is not a no-op: the id it was given stops existing.
+      assert.equal(move.annotations?.idempotentHint, false);
+      assert.equal(move.annotations?.destructiveHint, false);
       for (const name of ["flag_message", "mark_read"]) {
         const tool = list.find((t) => t.name === name);
         assert.ok(tool, `${name} missing with the gate on`);
@@ -144,8 +149,8 @@ describe("flag and unflag on the CLI", () => {
     });
 
   it("refuses without the switch, and says how to enable it", () => {
-    for (const command of ["flag", "unflag", "mark-read", "mark-unread"]) {
-      const ran = cli(command, "--id", "10");
+    for (const command of ["flag", "unflag", "mark-read", "mark-unread", "move"]) {
+      const ran = cli(command, "--id", "10", "--dest", "imap://AAA-111/Sent%20Messages");
       assert.equal(ran.status, 1);
       assert.match(ran.stderr, /writing is disabled\. Set APPLEMAIL_ENABLE_WRITE=1/);
     }
@@ -157,6 +162,12 @@ describe("flag and unflag on the CLI", () => {
     const result = JSON.parse(ran.stdout);
     assert.equal(result.dryRun, true);
     assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "0", "flagged"]);
+  });
+
+  it("requires a destination for move", () => {
+    const ran = cli("move", "--id", "10", "--dry-run");
+    assert.equal(ran.status, 1);
+    assert.match(ran.stderr, /--dest is required for move/);
   });
 
   it("requires an id", () => {
@@ -243,5 +254,77 @@ describe("setFlag, through a stub osascript", () => {
     } finally {
       await client.close();
     }
+  });
+});
+
+describe("moveMessage", () => {
+  const SENT = "imap://AAA-111/Sent%20Messages";
+
+  it("resolves both ends and passes the destination by name, same account, as argv", () => {
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds: 7 }));
+    assert.equal(result.from, "imap://AAA-111/INBOX");
+    assert.equal(result.to, SENT);
+    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "Sent Messages", "7"]);
+  });
+
+  it("refuses the mailbox the message is already in", () => {
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, "imap://AAA-111/INBOX", { dryRun: true })),
+      /already in imap:\/\/AAA-111\/INBOX/,
+    );
+  });
+
+  it("refuses another account, On My Mac included", () => {
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, "local://BBB-222/Outbox", { dryRun: true })),
+      /Moving between accounts is not supported/,
+    );
+  });
+
+  it("takes only a url exactly as list_mailboxes gives it", () => {
+    for (const loose of ["Sent Messages", "imap://AAA-111/Sent Messages", "imap://aaa-111/Sent%20Messages"]) {
+      assert.throws(
+        () => withIndex((index) => moveMessage(index, 10, loose, { dryRun: true })),
+        /No mailbox with url/,
+        `${loose} was accepted`,
+      );
+    }
+  });
+
+  it("refuses a message it cannot verify, as the other writes do", () => {
+    assert.throws(() => withIndex((index) => moveMessage(index, 11, SENT, { dryRun: true })), /no Message-ID header/);
+  });
+
+  it("returns the message's new id, since the old one stops working", () => {
+    const s = stub("move", { stdout: "12345" });
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path }));
+    assert.equal(result.newId, 12345);
+    assert.match(result.note, /id is now 12345; 10 no longer refers to it\. Move 12345 back to undo/);
+    assert.equal(s.args()[4], "Sent Messages");
+  });
+
+  it("reports a move whose copy has not arrived yet without claiming a new id", () => {
+    const s = stub("move-slow", { stdout: "moved" });
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, settleSeconds: 3 }));
+    assert.equal(result.newId, null);
+    assert.match(result.note, /not appeared in the destination after 3s.*rather than moving it again/);
+  });
+
+  it("fails on any other answer instead of guessing whether it moved", () => {
+    for (const stdout of ["", "12a", "moved twice"]) {
+      const s = stub(`move-odd-${stdout.length}`, { stdout });
+      assert.throws(
+        () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+        /unexpected answer.*unknown whether message 10 moved/,
+      );
+    }
+  });
+
+  it("explains a Message-ID mismatch as a stale id, with nothing moved", () => {
+    const s = stub("move-mismatch", { stderr: "execution error: Message-ID mismatch for id 10 (-2700)", status: 1 });
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+      /index may have been rebuilt.*Nothing was changed/,
+    );
   });
 });
