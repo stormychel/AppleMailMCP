@@ -19,6 +19,7 @@ import { after, describe, it } from "node:test";
 import { isInsideLiveCalendarStore } from "../src/calendar/store.ts";
 import { openIndex } from "../src/db.ts";
 import { isInsideLiveMessagesStore } from "../src/messages/store.ts";
+import { isInsideLiveRemindersStore } from "../src/reminders/store.ts";
 import { isInsideLiveMailStore, sharesInodeWith, sqliteFamily } from "../src/store.ts";
 
 const scratch: string[] = [];
@@ -73,6 +74,25 @@ const STORES: StoreCase[] = [
       const root = join(home, "Library", "Messages");
       mkdirSync(root, { recursive: true });
       return join(root, "chat.db");
+    },
+  },
+  {
+    label: "reminders",
+    guard: isInsideLiveRemindersStore,
+    build: (home) => {
+      const root = join(
+        home,
+        "Library",
+        "Group Containers",
+        "group.com.apple.reminders",
+        "Container_v1",
+        "Stores",
+      );
+      mkdirSync(root, { recursive: true });
+      // A second account's store sorts first, so a guard that only checked
+      // the first file it found would miss this one.
+      writeFileSync(join(root, "Data-0000-first.sqlite"), "");
+      return join(root, "Data-ACCOUNT.sqlite");
     },
   },
 ];

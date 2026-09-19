@@ -20,6 +20,13 @@
         "src/messages-server.ts"
       ],
       "cwd": "/Users/michelstorms/Source/AppleMailMCP"
+    },
+    "applereminders": {
+      "command": "node",
+      "args": [
+        "src/reminders-server.ts"
+      ],
+      "cwd": "/Users/michelstorms/Source/AppleMailMCP"
     }
   }
 }

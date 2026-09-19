@@ -2,7 +2,7 @@
   "name": "applemailmcp",
   "version": "0.3.0",
   "private": true,
-  "description": "Read-only CLI and MCP servers over Apple Mail's envelope index, Apple Calendar's local store and Apple Messages' chat.db",
+  "description": "Read-only CLI and MCP servers over Apple Mail's envelope index, Apple Calendar's local store, Apple Messages' chat.db and Apple Reminders' Core Data stores",
   "type": "module",
   "bin": {
     "applemail": "./src/cli.ts",
@@ -10,7 +10,9 @@
     "applecal": "./src/calendar-cli.ts",
     "applecal-mcp": "./src/calendar-server.ts",
     "applemsg": "./src/messages-cli.ts",
-    "applemsg-mcp": "./src/messages-server.ts"
+    "applemsg-mcp": "./src/messages-server.ts",
+    "applerem": "./src/reminders-cli.ts",
+    "applerem-mcp": "./src/reminders-server.ts"
   },
   "engines": {
     "node": "^24.12.0 || >=25.1.0"
@@ -23,7 +25,9 @@
     "applecal": "node src/calendar-cli.ts",
     "mcp:calendar": "node src/calendar-server.ts",
     "applemsg": "node src/messages-cli.ts",
-    "mcp:messages": "node src/messages-server.ts"
+    "mcp:messages": "node src/messages-server.ts",
+    "applerem": "node src/reminders-cli.ts",
+    "mcp:reminders": "node src/reminders-server.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
