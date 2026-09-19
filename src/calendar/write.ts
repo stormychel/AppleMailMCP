@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 26/08/2026.
 //
 
-import { spawnSync } from "node:child_process";
+import { runOsascript } from "../osascript.ts";
 import {
   assertUnambiguousLocal,
   formatLocalParts,
@@ -130,7 +130,11 @@ export function createEvent(
     };
   }
 
-  const uid = runOsascript(args, options.osascriptPath ?? "/usr/bin/osascript");
+  const uid = runOsascript(CREATE_EVENT_SCRIPT, args, {
+    app: "Calendar",
+    osascriptPath: options.osascriptPath,
+    explain: explainCalendarFailure,
+  });
   return {
     ...shared,
     created: true,
@@ -181,41 +185,15 @@ function compareParts(a: LocalParts, b: LocalParts): number {
   return localPartsToDate(a).getTime() - localPartsToDate(b).getTime();
 }
 
-function runOsascript(args: string[], osascriptPath: string): string | null {
-  const result = spawnSync(osascriptPath, ["-", ...args], {
-    input: CREATE_EVENT_SCRIPT,
-    encoding: "utf8",
-  });
-
-  if (result.error) {
-    throw new Error(`Could not run osascript: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    throw new Error(explainOsascriptFailure(result.stderr ?? ""));
-  }
-  const uid = (result.stdout ?? "").trim();
-  return uid.length > 0 ? uid : null;
-}
-
-function explainOsascriptFailure(stderr: string): string {
-  const message = stderr.trim() || "osascript failed with no output";
-  if (/-1743|not (allowed|authori[sz]ed)/i.test(message)) {
-    return (
-      `Calendar automation is not permitted: ${message}. ` +
-      "Grant the host app (Terminal, or Claude Code) control of Calendar under " +
-      "System Settings → Privacy & Security → Automation."
-    );
-  }
-  if (/-600|isn['’]t running|not running/i.test(message)) {
-    return `Calendar.app could not be reached: ${message}. Open Calendar and retry.`;
-  }
+/** Calendar-specific wording; the shared runner covers Automation denials and a missing app. */
+function explainCalendarFailure(message: string): string | null {
   if (/More than one calendar/i.test(message)) {
     return `${message}. Run list_calendars and pass calendarId (the calendar's uuid) instead.`;
   }
   if (/No calendar (named|with identifier)/i.test(message)) {
     return `${message}. Run list_calendars for the exact titles and ids.`;
   }
-  return message;
+  return null;
 }
 
 /**

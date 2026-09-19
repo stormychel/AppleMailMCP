@@ -5,8 +5,8 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
-import { spawnSync } from "node:child_process";
 import { formatLocalParts, parseLocalDateTime } from "../calendar/format.ts";
+import { runOsascript } from "../osascript.ts";
 import { getReminder, listReminderLists } from "./reminders.ts";
 import type { RemindersSession } from "./session.ts";
 import type { Priority, ReminderDetail } from "./types.ts";
@@ -131,7 +131,13 @@ export async function createReminder(
     };
   }
 
-  const id = parseReminderUrl(runOsascript(args, options.osascriptPath ?? "/usr/bin/osascript"));
+  const id = parseReminderUrl(
+    runOsascript(CREATE_REMINDER_SCRIPT, args, {
+      app: "Reminders",
+      osascriptPath: options.osascriptPath,
+      explain: explainRemindersFailure,
+    }),
+  );
   const { reminder, error } =
     id && options.readBack ? await readBack(id, options) : { reminder: null, error: null };
   return {
@@ -239,40 +245,15 @@ async function readBack(
   }
 }
 
-function runOsascript(args: string[], osascriptPath: string): string | null {
-  const result = spawnSync(osascriptPath, ["-", ...args], {
-    input: CREATE_REMINDER_SCRIPT,
-    encoding: "utf8",
-  });
-  if (result.error) {
-    throw new Error(`Could not run osascript: ${result.error.message}`);
-  }
-  if (result.status !== 0) {
-    throw new Error(explainOsascriptFailure(result.stderr ?? ""));
-  }
-  const out = (result.stdout ?? "").trim();
-  return out.length > 0 ? out : null;
-}
-
-function explainOsascriptFailure(stderr: string): string {
-  const message = stderr.trim() || "osascript failed with no output";
-  if (/-1743|not (allowed|authori[sz]ed)/i.test(message)) {
-    return (
-      `Reminders automation is not permitted: ${message}. ` +
-      "Grant the host app (Terminal, or Claude Code) control of Reminders under " +
-      "System Settings → Privacy & Security → Automation."
-    );
-  }
-  if (/-600|isn['’]t running|not running/i.test(message)) {
-    return `Reminders.app could not be reached: ${message}. Open Reminders and retry.`;
-  }
+/** Reminders-specific wording; the shared runner covers Automation denials and a missing app. */
+function explainRemindersFailure(message: string): string | null {
   if (/-1728|Can['’]t get list/i.test(message)) {
     return (
       `${message}. Reminders.app cannot see that list — lists in the local-only ` +
       "accounts are not exposed to AppleScript. Pick an iCloud list."
     );
   }
-  return message;
+  return null;
 }
 
 /**
