@@ -37,6 +37,7 @@ export const REMINDER_IDS = {
   passport: "11111111-0000-4000-8000-000000000009",
   renew: "11111111-0000-4000-8000-00000000000A",
   percent: "11111111-0000-4000-8000-00000000000B",
+  undatedDone: "11111111-0000-4000-8000-00000000000C",
   localChore: "22222222-0000-4000-8000-000000000001",
 } as const;
 
@@ -70,6 +71,8 @@ type Reminder = {
   list: number | null;
   notes?: string;
   completed?: string;
+  /** Completed, but with ZCOMPLETIONDATE NULL — the column permits it. */
+  completedUndated?: boolean;
   due?: string;
   allDay?: boolean;
   tz?: string;
@@ -126,7 +129,7 @@ function seedStore(
       uuidBlob(r.id),
       r.title,
       r.notes ?? null,
-      r.completed ? 1 : 0,
+      r.completed || r.completedUndated ? 1 : 0,
       r.completed ? apple(r.completed) : null,
       r.due ? apple(r.due) : null,
       r.allDay ? 1 : 0,
@@ -188,6 +191,9 @@ export function createRemindersFixture(): RemindersFixture {
     "Local",
     [{ pk: 1, id: LIST_IDS.localReminders, name: "Reminders" }],
     [
+      // In the second store on purpose: the merge, not a single store's SQL,
+      // is what has to put it last.
+      { pk: 2, id: REMINDER_IDS.undatedDone, title: "Done, date unknown", list: 1, completedUndated: true, created: "2026-08-06T08:00:00Z" },
       { pk: 1, id: REMINDER_IDS.localChore, title: "Local chore", list: 1, due: "2026-09-20T00:00:00Z", allDay: true, priority: 9, created: "2026-08-05T08:00:00Z" },
     ],
   );

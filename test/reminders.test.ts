@@ -122,8 +122,13 @@ describe("searchReminders", () => {
 
   it("orders completed reminders by completion, newest first", () => {
     const result = withSession((s) => searchReminders(s, { status: "completed" }));
-    assert.deepEqual(titles(result.reminders), ["Buy stamps", "Old task"]);
+    assert.deepEqual(titles(result.reminders), ["Buy stamps", "Old task", "Done, date unknown"]);
     assert.equal(result.reminders[0].completionDate, "2026-09-10T09:00:00.000Z");
+  });
+
+  it("puts a completion without a date last, even when the limit cuts", () => {
+    const result = withSession((s) => searchReminders(s, { status: "completed", limit: 1 }));
+    assert.deepEqual(titles(result.reminders), ["Buy stamps"]);
   });
 
   it("matches notes as well as titles, case-insensitively, with a snippet", () => {

@@ -284,21 +284,25 @@ function localDateAsFloating(apple: number): number {
 
 function compareRows(a: RawReminder, b: RawReminder, byCompletion: boolean): number {
   if (byCompletion) {
-    return compareNullsLast(b.completion_date, a.completion_date) || compareText(a.hex_id, b.hex_id);
+    return compareNullsLast(a.completion_date, b.completion_date, "desc") || compareText(a.hex_id, b.hex_id);
   }
   return (
-    compareNullsLast(a.due, b.due) ||
-    compareNullsLast(b.created, a.created) ||
+    compareNullsLast(a.due, b.due, "asc") ||
+    compareNullsLast(a.created, b.created, "desc") ||
     compareText(a.hex_id, b.hex_id)
   );
 }
 
-/** Ascending in (x, y) argument order, with nulls after every value either way. */
-function compareNullsLast(x: number | null, y: number | null): number {
+/**
+ * SQL's `NULLS LAST` in either direction. The direction is a parameter rather
+ * than a swap of the arguments: swapping flips which side the null check
+ * applies to, which put null completion dates first under `DESC`.
+ */
+function compareNullsLast(x: number | null, y: number | null, direction: "asc" | "desc"): number {
   if (x === null && y === null) return 0;
   if (x === null) return 1;
   if (y === null) return -1;
-  return x - y;
+  return direction === "asc" ? x - y : y - x;
 }
 
 /** Binary order, matching SQLite's default collation rather than the locale's. */
