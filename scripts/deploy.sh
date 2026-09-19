@@ -146,6 +146,7 @@ case "$ACTION" in
     printf 'claude mcp add applereminders -s user -- node %s/%s\n' "$CURRENT" "$REMINDERS_SERVER_REL"
     printf '\n(remove the old registrations first: claude mcp remove applemail -s user)\n'
     printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
+    printf '(reminder writes stay off unless APPLEREM_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     exit 0
     ;;
   rollback)
@@ -257,7 +258,7 @@ async function toolsOf(script) {
     args: [script],
     // The gate is read at registration time, so an operator env that happens to
     // enable writes must not change what a release is verified to expose.
-    env: { ...process.env, APPLECAL_ENABLE_WRITE: "" },
+    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLEREM_ENABLE_WRITE: "" },
   });
   const client = new Client({ name: "deploy-smoke", version: "0" });
   await client.connect(transport);
@@ -284,7 +285,7 @@ const checks = [
     expected: ["get_conversation","list_chats","list_handles","search_messages"],
   },
   {
-    // Nor does Reminders: read-only, no gate.
+    // Reminders' create_reminder is gated off here, as calendar's create_event is.
     label: "applereminders",
     script: process.env.REMINDERS_SERVER,
     expected: ["get_reminder","list_reminder_lists","search_reminders"],

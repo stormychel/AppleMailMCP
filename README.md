@@ -8,7 +8,7 @@ Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLi
 
 **Messages ships as a third** (`applemessages`) over `chat.db`, read-only with no write path at all. Its own wedge is a decoder: 96% of messages keep their body in an `attributedBody` typedstream blob rather than in a text column, so searching SQL alone reports "not found" for almost the entire archive. See [Messages](#messages).
 
-**Reminders ships as a fourth** (`applereminders`), read-only, over remindd's Core Data stores — one SQLite file per account, all read and merged on every call. See [Reminders](#reminders).
+**Reminders ships as a fourth** (`applereminders`) over remindd's Core Data stores — one SQLite file per account, all read and merged on every call — plus a `create_reminder` through Reminders.app behind a gate that defaults off. See [Reminders](#reminders).
 
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
@@ -306,7 +306,7 @@ Dateless rows (`date IS NULL`) sort last and are still reachable: the token can 
 
 ## Reminders
 
-A fourth MCP server, `applereminders`, behind the same snapshot machinery. **Read-only, with no write path.** remindd owns these stores and syncs them through CloudKit; a write would have to go through Reminders.app or EventKit, and is left for a later, gated change.
+A fourth MCP server, `applereminders`, behind the same snapshot machinery. Reads come from SQLite snapshots. The one write, `create_reminder`, never touches SQLite: remindd owns these stores and syncs them through CloudKit, so it goes through Reminders.app via `osascript`, and it is only registered when `APPLEREM_ENABLE_WRITE=1` (#49).
 
 ### Verified groundwork
 
@@ -335,6 +335,8 @@ node src/reminders-cli.ts search --text milk
 node src/reminders-cli.ts search --list Shopping --status completed --limit 10
 node src/reminders-cli.ts search --due-from 2026-09-20 --due-to 2026-09-30
 node src/reminders-cli.ts get --id 7D693577-7681-433F-A7DD-11750F3E1A9A
+node src/reminders-cli.ts create --list Shopping --title Milk --dry-run
+APPLEREM_ENABLE_WRITE=1 node src/reminders-cli.ts create --list Shopping --title Milk --due 2026-09-21 --priority high
 node src/reminders-cli.ts mcp       # stdio MCP server
 ```
 
@@ -347,8 +349,11 @@ node src/reminders-cli.ts mcp       # stdio MCP server
 | `search_reminders` | `text` (title or notes), `list` (name or id), `status` (`open` default, `completed`, `all`), `dueFrom`, `dueTo`, `flagged`, `limit` (default 20, cap 50) |
 | `get_reminder` | `id` — full notes and subtasks |
 | `list_reminder_lists` | — lists across every account, with open and completed counts |
+| `create_reminder` | `list` or `listId`, `title`, `notes`, `due`, `priority`, `flagged`, `dryRun` — **only registered when `APPLEREM_ENABLE_WRITE=1`** |
 
 Open reminders come back soonest due first, undated last; completed ones most recently completed first.
+
+**Creating a reminder.** The list is resolved against the read path first, so a name two lists share is refused with both ids, and the script is always handed an id, never a name. A soft-deleted list of the same name does not count. `due` takes `YYYY-MM-DD` for an all-day reminder or a local date-time for a timed one, with the same checks as `create_event`: impossible dates and times the clocks skip or repeat are refused. Values reach AppleScript as `on run argv` arguments, never interpolated into the script. Reminders.app answers with the new reminder's UUID, the same id the read path uses, so the reminder is read back from a fresh snapshot and returned as stored. If remindd has not written it within three seconds, the response says so rather than claiming success it cannot see. Lists in the local-only accounts are not exposed to AppleScript, so only iCloud lists can be written to. Nothing existing is changed: there is no complete, edit or delete.
 
 ---
 
@@ -407,7 +412,7 @@ scripts/deploy.sh --list
 scripts/deploy.sh <git-ref>    # publish a specific revision
 ```
 
-A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against **every** staged server — asserting each one's exact tool list (mail's five, calendar's three read-only, messages' four, reminders' three) and that no write verb has appeared in any of them, with the write gate forced off for the check — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
+A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against **every** staged server — asserting each one's exact tool list (mail's five, calendar's three read-only, messages' four, reminders' three) and that no write verb has appeared in any of them, with both write gates forced off for the check — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
 
 Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and are immutable; `current` is a symlink. Five are kept so `--rollback` has somewhere to go. Override with `APPLEMAIL_DEPLOY_ROOT` and `APPLEMAIL_KEEP_RELEASES`.
 
@@ -420,7 +425,7 @@ claude mcp add applemessages -s user -- node ~/.local/share/applemail/current/sr
 claude mcp add applereminders -s user -- node ~/.local/share/applemail/current/src/reminders-server.ts
 ```
 
-To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools.
+To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools. Reminders works the same way with `APPLEREM_ENABLE_WRITE=1` on the `applereminders` registration.
 
 `-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
 
@@ -461,7 +466,7 @@ Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns ar
 
 Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window. Calendar reads are capped the same way.
 
-Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth. Reminders likewise registers three read-only tools and nothing else.
+Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth. Reminders registers three read-only tools, plus `create_reminder` only when `APPLEREM_ENABLE_WRITE=1`; like `create_event` it never touches SQLite and only ever adds.
 
 Calendar's one write verb is outside these layers by construction: it never touches SQLite, it is unregistered unless `APPLECAL_ENABLE_WRITE=1`, it only ever adds an event (nothing existing is modified or deleted), and it cannot invite anyone.
 
@@ -479,7 +484,7 @@ Calendar's one write verb is outside these layers by construction: it never touc
 - **`create_event` works to the minute.** A start carrying non-zero seconds is refused rather than quietly rounded.
 - **Reminders: hashtags, recurrence rules and alarms are not surfaced.** They live in `ZREMCDOBJECT` behind numbered Core Data columns (`ZREMINDER3`, `ZREMINDER4`, …) whose names depend on the model version, and mapping them needs its own verification.
 - **Reminders list folders are not reported.** Groups are excluded from `list_reminder_lists`, and a list's parent folder is not named, since no folder exists on the development store to verify the column against.
-- **Reminders has no write path.** No create, complete or delete.
+- **Reminders can only be created, not completed, edited or deleted.** Those change existing data and are a separate change. Creating needs an iCloud list, since the local-only accounts are not visible to AppleScript.
 - **A Messages text search cannot use an index.** Matching happens after decoding `attributedBody`, so a text query scans (newest-first, early exit on the limit, ceiling 60,000 rows). `scanned`, `scanTruncated` and `exhausted` are reported on every call so a zero result is never mistaken for an exhausted archive.
 - **Only the message string is decoded from `attributedBody`**, not its attribute runs — so mentions, link previews and formatting ranges are not surfaced. `payload_data` (rich links, app messages) is not parsed at all.
 - **A fractional `message.date` would break paging rather than page wrongly.** The cursor carries the column verbatim and rejects a non-integer on the way back in. SQLite's INTEGER affinity means no value imagent writes can be one.
@@ -490,13 +495,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 249 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 263 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read-only implemented** (#47). 249 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 263 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
