@@ -5,7 +5,18 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  fstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { Readable } from "node:stream";
 import { dirname, join, sep } from "node:path";
 import type { BodyAvailability, MailStore } from "./types.ts";
 import { parseMailboxUrl } from "./store.ts";
@@ -86,19 +97,47 @@ function isContained(candidate: string, parent: string): boolean {
   }
 }
 
-export function readEmlxRfc822(filePath: string): Buffer {
-  const buf = readFileSync(filePath);
-  const nl = buf.indexOf(0x0a);
+/** The length line is a decimal byte count padded to ten characters; 64 bytes is ample. */
+const LENGTH_LINE_MAX = 64;
+
+/**
+ * Where the RFC 822 message sits inside an .emlx: after a length line, for the
+ * number of bytes that line declares, followed by Mail's plist trailer.
+ *
+ * Only the first few bytes are read. A message with a 20 MB attachment would
+ * otherwise be pulled into memory whole just to find where it starts (#36).
+ */
+export function emlxRfc822Range(filePath: string): { start: number; end: number } {
+  const fd = openSync(filePath, "r");
+  let head: Buffer;
+  let fileSize: number;
+  try {
+    fileSize = fstatSync(fd).size;
+    head = Buffer.alloc(Math.min(LENGTH_LINE_MAX, fileSize));
+    readSync(fd, head, 0, head.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  const nl = head.indexOf(0x0a);
   if (nl <= 0) {
     throw new Error(`invalid .emlx (no length line): ${filePath}`);
   }
-  const declared = Number.parseInt(buf.subarray(0, nl).toString("ascii").trim(), 10);
+  const declared = Number.parseInt(head.subarray(0, nl).toString("ascii").trim(), 10);
   if (!Number.isFinite(declared) || declared < 0) {
     throw new Error(`invalid .emlx length prefix: ${filePath}`);
   }
   const start = nl + 1;
-  const end = Math.min(start + declared, buf.length);
-  return buf.subarray(start, end);
+  return { start, end: Math.min(start + declared, fileSize) };
+}
+
+/** The message bytes as a stream, never held in memory whole. */
+export function openEmlxRfc822(filePath: string): Readable {
+  const { start, end } = emlxRfc822Range(filePath);
+  if (end <= start) {
+    return Readable.from([]);
+  }
+  // createReadStream's `end` is inclusive.
+  return createReadStream(filePath, { start, end: end - 1 });
 }
 
 export function buildEmlx(rfc822: Buffer | string, trailer = ""): Buffer {

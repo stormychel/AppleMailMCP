@@ -5,9 +5,10 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
-import { simpleParser } from "mailparser";
+import { MailParser, type AttachmentStream, type MessageText } from "mailparser";
+import type { Readable } from "node:stream";
 import type { ReadOnlyIndex } from "./db.ts";
-import { readEmlxRfc822, resolveBodyFile } from "./emlx.ts";
+import { openEmlxRfc822, resolveBodyFile } from "./emlx.ts";
 import { htmlToText } from "./html.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
 import { wrapIndexError } from "./schema.ts";
@@ -207,18 +208,73 @@ function sliceBody(
   };
 }
 
-async function parseRfc822(path: string): Promise<{ text: string | null; attachments: AttachmentInfo[] }> {
-  const rfc822 = readEmlxRfc822(path);
-  const parsed = await simpleParser(rfc822);
-  const plain = typeof parsed.text === "string" ? parsed.text.trim() : "";
-  const html = typeof parsed.html === "string" ? parsed.html : "";
-  const text = plain || (html ? htmlToText(html) : null);
-  const attachments: AttachmentInfo[] = (parsed.attachments ?? []).map((part) => ({
-    name: part.filename ?? null,
-    size: typeof part.size === "number" ? part.size : part.content ? part.content.length : null,
-    contentType: part.contentType ?? null,
-  }));
-  return { text, attachments };
+/**
+ * Streams the message through mailparser rather than buffering it (#36).
+ * `simpleParser` needs the whole file in memory and then holds every decoded
+ * attachment as well, only for this code to report their names and sizes: a
+ * 23 MB message with four photos peaked at 297 MB. Here each attachment is
+ * counted as it passes and let go, so memory no longer grows with it.
+ */
+function parseRfc822(path: string): Promise<{ text: string | null; attachments: AttachmentInfo[] }> {
+  return new Promise((resolve, reject) => {
+    const attachments: AttachmentInfo[] = [];
+    let plain = "";
+    let html = "";
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (!settled) {
+        settled = true;
+        source.destroy();
+        parser.destroy();
+        reject(error);
+      }
+    };
+
+    // Opening reads and validates the length line synchronously, so a
+    // malformed file rejects here with the same errors as before.
+    let source: Readable;
+    try {
+      source = openEmlxRfc822(path);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const parser = new MailParser();
+
+    parser.on("data", (data: AttachmentStream | MessageText) => {
+      if (data.type === "attachment") {
+        const entry: AttachmentInfo = {
+          name: data.filename ?? null,
+          size: null,
+          contentType: data.contentType ?? null,
+        };
+        attachments.push(entry);
+        // The parser waits for release() before it moves on, and the content
+        // must be read for the byte count to exist. resume() reads it without
+        // keeping any of it.
+        data.content.on("end", () => {
+          entry.size = typeof data.size === "number" ? data.size : null;
+          data.release();
+        });
+        data.content.on("error", fail);
+        data.content.resume();
+      } else if (data.type === "text") {
+        plain = typeof data.text === "string" ? data.text : "";
+        html = typeof data.html === "string" ? data.html : "";
+      }
+    });
+    parser.on("error", fail);
+    source.on("error", fail);
+    parser.on("end", () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const trimmed = plain.trim();
+      resolve({ text: trimmed || (html ? htmlToText(html) : null), attachments });
+    });
+    source.pipe(parser);
+  });
 }
 
 function indexAttachments(index: ReadOnlyIndex, messageId: number): AttachmentInfo[] {

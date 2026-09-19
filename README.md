@@ -474,7 +474,7 @@ Calendar's one write verb is outside these layers by construction: it never touc
 
 - **TOCTOU.** Containment is checked before the read, and a path could be swapped in between. Node exposes no portable `openat`/`O_NOFOLLOW`. Reachable only by someone who can already write to `~/Library/Mail`, at which point they have better options. Hardlinks are *not* part of this gap — they are resolved by inode against the whole database family, symlinks by `realpath`.
 - **8-digit unix epochs** (26 Apr 1970 – 3 Mar 1973) are read as `YYYYMMDD`. Use a 9+ digit epoch or ISO-8601 for those.
-- **Whole-message buffering.** Reporting attachment names and sizes parses the entire message, so a multi-MB attachment costs a proportional memory spike.
+- **Attachments are still decoded to be measured.** `get_message` streams the message and lets each attachment go as it is counted, so memory no longer grows with it (a 23 MB message with four photos went from 294 MB peak to about 125 MB, of which Node itself is about 100 MB). The bytes are still read and base64-decoded, though, so a very large message still costs time.
 - **Exchange is untested.** `ews_folders` is empty on the development machine, so EWS paths are out of scope.
 - **Repeating calendar events outside the occurrence cache window are not expanded.** The window is reported on every search and the gap is called out in `notes`; expanding `Recurrence` + `ExceptionDate` ourselves is the open follow-up.
 - **`create_event` cannot invite attendees**, set a recurrence, or modify or delete an existing event.
@@ -493,13 +493,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 284 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 287 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 284 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 287 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
