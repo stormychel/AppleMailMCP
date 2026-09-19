@@ -6,6 +6,7 @@
 //
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,6 +133,37 @@ describe("resolveWriteTarget", () => {
   });
 });
 
+describe("flag and unflag on the CLI", () => {
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, ["src/cli.ts", ...args, "--index", fixture.indexPath], {
+      encoding: "utf8",
+      cwd: join(import.meta.dirname, ".."),
+      env: { ...process.env, APPLEMAIL_ENABLE_WRITE: "" },
+    });
+
+  it("refuses without the switch, and says how to enable it", () => {
+    for (const command of ["flag", "unflag"]) {
+      const ran = cli(command, "--id", "10");
+      assert.equal(ran.status, 1);
+      assert.match(ran.stderr, /writing is disabled\. Set APPLEMAIL_ENABLE_WRITE=1/);
+    }
+  });
+
+  it("allows a dry run without the switch, and never contacts Mail", () => {
+    const ran = cli("unflag", "--id", "10", "--dry-run");
+    assert.equal(ran.status, 0, ran.stderr);
+    const result = JSON.parse(ran.stdout);
+    assert.equal(result.dryRun, true);
+    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "0"]);
+  });
+
+  it("requires an id", () => {
+    const ran = cli("flag", "--dry-run");
+    assert.equal(ran.status, 1);
+    assert.match(ran.stderr, /--id is required for flag/);
+  });
+});
+
 describe("setFlag, through a stub osascript", () => {
   it("sends the locate triple, the expected Message-ID and the wanted flag as argv", () => {
     const s = stub("flag", { stdout: "false\u001ftrue" });
@@ -155,6 +187,21 @@ describe("setFlag, through a stub osascript", () => {
       /index may have been rebuilt.*Nothing was changed/,
     );
   });
+
+  for (const [label, stdout] of [
+    ["an empty answer", ""],
+    ["one field", "true"],
+    ["three fields", "false\u001ftrue\u001ftrue"],
+    ["something other than true or false", "false\u001fmaybe"],
+  ] as const) {
+    it(`fails on ${label} instead of reporting a flag it never saw`, () => {
+      const s = stub(`shape-${label.replace(/\W+/g, "-")}`, { stdout });
+      assert.throws(
+        () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path })),
+        /unexpected answer.*flag is unknown.*check the message in Mail before retrying/,
+      );
+    });
+  }
 
   it("does not run osascript at all on a dry run", () => {
     const result = withIndex((index) => setFlag(index, 10, true, { dryRun: true, osascriptPath: "/nonexistent" }));

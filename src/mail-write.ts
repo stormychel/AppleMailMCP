@@ -128,7 +128,17 @@ export function setFlag(index: ReadOnlyIndex, id: number, flagged: boolean, opti
     timeoutMs: options.timeoutMs,
     explain: explainWriteFailure,
   });
-  const [before = "", after = ""] = (out ?? "").split("\u001f");
+  const fields = (out ?? "").split("\u001f");
+  const [before, after] = fields;
+  // Mail answered, but not in the shape this script returns. Reading defaults
+  // out of it would report a flag that was never observed, so it is an error —
+  // and one that says the change may already have happened.
+  if (fields.length !== 2 || !isBooleanText(before) || !isBooleanText(after)) {
+    throw new Error(
+      `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so message ${id}'s flag is unknown. ` +
+        "It may have changed; check the message in Mail before retrying.",
+    );
+  }
   const now = after === "true";
   return {
     id,
@@ -137,6 +147,10 @@ export function setFlag(index: ReadOnlyIndex, id: number, flagged: boolean, opti
     changed: before !== after,
     note: before === after ? `Already ${now ? "flagged" : "unflagged"}; nothing changed.` : `${now ? "Flagged" : "Unflagged"} in Mail.app.`,
   };
+}
+
+function isBooleanText(value: string | undefined): boolean {
+  return value === "true" || value === "false";
 }
 
 function explainWriteFailure(message: string): string | null {
