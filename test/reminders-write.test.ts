@@ -201,6 +201,52 @@ describe("createReminder, through a stub osascript", () => {
     assert.match(result.note, /not yet visible/);
   });
 
+  it("still reports the reminder as created when the store cannot be opened to read it back", async () => {
+    // The write has happened by now. Surfacing this as an error would invite
+    // a retry, and the retry would create a duplicate.
+    const stub = stubOsascript("snapshotfail", { stdout: `x-apple-reminder://${REMINDER_IDS.milk}` });
+    let attempts = 0;
+    const result = await withSession((s) =>
+      createReminder(
+        s,
+        { list: "Shopping", title: "Milk" },
+        {
+          osascriptPath: stub.path,
+          readBackTimeoutMs: 0,
+          readBack: () => {
+            attempts += 1;
+            throw new Error("Could not take a consistent snapshot");
+          },
+        },
+      ),
+    );
+    assert.equal(attempts, 1);
+    assert.equal(result.created, true);
+    assert.equal(result.id, REMINDER_IDS.milk);
+    assert.match(result.note, /could not be read back \(Could not take a consistent snapshot\)\. Do not retry/);
+  });
+
+  it("recovers when opening the store fails once and then succeeds", async () => {
+    const stub = stubOsascript("snapshotretry", { stdout: `x-apple-reminder://${REMINDER_IDS.milk}` });
+    let attempts = 0;
+    const result = await withSession((s) =>
+      createReminder(
+        s,
+        { list: "Shopping", title: "Milk" },
+        {
+          osascriptPath: stub.path,
+          readBack: () => {
+            attempts += 1;
+            if (attempts === 1) throw new Error("SQLITE_BUSY");
+            return open();
+          },
+        },
+      ),
+    );
+    assert.equal(attempts, 2);
+    assert.equal(result.reminder?.title, "Milk");
+  });
+
   it("explains a missing Automation grant", async () => {
     const stub = stubOsascript("denied", {
       stderr: "execution error: Not authorized to send Apple events to Reminders. (-1743)",

@@ -132,7 +132,8 @@ export async function createReminder(
   }
 
   const id = parseReminderUrl(runOsascript(args, options.osascriptPath ?? "/usr/bin/osascript"));
-  const reminder = id && options.readBack ? await readBack(id, options) : null;
+  const { reminder, error } =
+    id && options.readBack ? await readBack(id, options) : { reminder: null, error: null };
   return {
     ...shared,
     created: true,
@@ -140,7 +141,9 @@ export async function createReminder(
     id,
     note: reminder
       ? "Created in Reminders.app and read back from the store."
-      : "Created in Reminders.app, but not yet visible in the local store. It may still be syncing; search again shortly.",
+      : error
+        ? `Created in Reminders.app, but it could not be read back (${error}). Do not retry the create; search for it instead.`
+        : "Created in Reminders.app, but not yet visible in the local store. It may still be syncing; search again shortly.",
     ...(reminder ? { reminder } : {}),
   };
 }
@@ -195,26 +198,42 @@ function parseReminderUrl(value: string | null): string | null {
  * remindd persists asynchronously, so the row may not be in the store the
  * instant osascript returns. A fresh snapshot is taken per attempt — the
  * original session is a copy from before the write and can never see it.
+ *
+ * Nothing in here may throw. By the time it runs the reminder already exists,
+ * and an error would read as a failed write and invite a retry that creates a
+ * duplicate. That covers failing to open the store, too: the snapshot is taken
+ * while remindd is busiest writing, which is exactly when a consistent clone is
+ * hardest to get. Any failure is retried until the deadline and then reported
+ * alongside the created id.
  */
-async function readBack(id: string, options: CreateReminderOptions): Promise<ReminderDetail | null> {
+async function readBack(
+  id: string,
+  options: CreateReminderOptions,
+): Promise<{ reminder: ReminderDetail | null; error: string | null }> {
   const deadline = Date.now() + (options.readBackTimeoutMs ?? 3000);
   for (;;) {
-    const session = options.readBack!();
+    let error: string | null = null;
+    let session: RemindersSession | null = null;
     try {
+      session = options.readBack!();
       const { source: _source, snapshot: _snapshot, skippedStores: _skipped, ...reminder } = getReminder(
         session,
         id,
       );
-      return reminder;
-    } catch (error) {
-      if (!/not found locally/.test(error instanceof Error ? error.message : String(error))) {
-        throw error;
-      }
+      return { reminder, error: null };
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught);
+      // Not there yet is the expected miss, not an error worth reporting.
+      error = /not found locally/.test(message) ? null : message;
     } finally {
-      session.close();
+      try {
+        session?.close();
+      } catch {
+        // A failed cleanup must not turn a created reminder into an error.
+      }
     }
     if (Date.now() >= deadline) {
-      return null;
+      return { reminder: null, error };
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
