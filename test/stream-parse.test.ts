@@ -71,6 +71,43 @@ describe("streamed message parse", () => {
     ]);
   });
 
+  it("sizes several attachments in order, an empty one included", async () => {
+    const part = (name: string, bytes: number) =>
+      [
+        "--b",
+        "Content-Type: application/octet-stream",
+        `Content-Disposition: attachment; filename="${name}"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        Buffer.alloc(bytes, 0x5a).toString("base64"),
+      ].join("\r\n");
+    const mail = [
+      "Subject: Several",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="b"',
+      "",
+      "--b",
+      "Content-Type: text/plain",
+      "",
+      "Three files.",
+      part("one.bin", 1000),
+      part("empty.bin", 0),
+      part("three.bin", 250000),
+      "--b--",
+      "",
+    ].join("\r\n");
+    const message = await withEmlx(buildEmlx(mail), () => getMessage(session.index, session.store, ID));
+    assert.equal(message.body, "Three files.");
+    assert.deepEqual(
+      message.attachments.map((a) => [a.name, a.size]),
+      [
+        ["one.bin", 1000],
+        ["empty.bin", 0],
+        ["three.bin", 250000],
+      ],
+    );
+  });
+
   it("stops at the declared length, never parsing Mail's plist trailer", async () => {
     const trailer = '<?xml version="1.0"?><plist><dict><key>flags</key><integer>8590195713</integer></dict></plist>';
     const message = await withEmlx(buildEmlx("Subject: x\r\n\r\nJust the body.", trailer), () =>

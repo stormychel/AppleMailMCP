@@ -114,7 +114,9 @@ export function emlxRfc822Range(filePath: string): { start: number; end: number 
   try {
     fileSize = fstatSync(fd).size;
     head = Buffer.alloc(Math.min(LENGTH_LINE_MAX, fileSize));
-    readSync(fd, head, 0, head.length, 0);
+    // A short read would leave zeros where the length line should be, so the
+    // count is used rather than trusted to fill the buffer.
+    head = head.subarray(0, readSync(fd, head, 0, head.length, 0));
   } finally {
     closeSync(fd);
   }
