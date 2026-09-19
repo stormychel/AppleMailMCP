@@ -14,7 +14,7 @@ import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
-import { setFlag, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import { setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
@@ -29,7 +29,7 @@ const READ_ONLY = {
 
 const WRITES = {
   readOnlyHint: false,
-  // Flagging only toggles a status and is undone by the opposite call.
+  // Flag and read status are toggles, undone by the opposite call.
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
@@ -195,6 +195,30 @@ export function createMailServer(
       async (args) =>
         withSession((session) =>
           setFlag(session.index, args.id, args.flagged, {
+            dryRun: args.dryRun === true,
+            osascriptPath: options.osascriptPath,
+          }),
+        ),
+    );
+
+    server.registerTool(
+      "mark_read",
+      {
+        title: "Mark Read",
+        description:
+          "Marks one message read or unread through Mail.app, with the same Message-ID check as flag_message: " +
+          "Mail's copy must match the index before anything changes. Returns the read status as Mail now reports " +
+          "it. Undo with the opposite value. dryRun resolves the target from the index only.",
+        inputSchema: {
+          id: z.number().int().positive().describe("messages.ROWID from search_mail"),
+          read: z.boolean().describe("true to mark read, false to mark unread"),
+          dryRun: z.boolean().optional().describe("Resolve the target from the index without contacting Mail.app"),
+        },
+        annotations: WRITES,
+      },
+      async (args) =>
+        withSession((session) =>
+          setRead(session.index, args.id, args.read, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
           }),
