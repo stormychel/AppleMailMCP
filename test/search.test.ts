@@ -215,6 +215,19 @@ describe("cli", () => {
     assert.equal(dashed.status, 0, dashed.stderr);
   });
 
+  it("refuses a negative or fractional count instead of clamping it downstream", () => {
+    for (const [flag, value, min] of [
+      ["--limit", "-5", 1],
+      ["--limit", "0", 1],
+      ["--limit", "1.5", 1],
+      ["--id", "-1", 1],
+    ] as const) {
+      const ran = cli(flag, value);
+      assert.equal(ran.status, 1, `${flag} ${value} was accepted`);
+      assert.match(ran.stderr, new RegExp(`${flag} must be a whole number of at least ${min}`));
+    }
+  });
+
   it("refuses a value on a flag that takes none", () => {
     const ran = cli("--unread=yes");
     assert.equal(ran.status, 1);

@@ -149,10 +149,13 @@ function parseFlags(argv: string[]): Flags {
       i += 1;
       return value;
     };
-    const nextNumber = (label: string): number => {
+    // Checked here rather than left to the clamps downstream: once a single
+    // dash stopped meaning "missing value", `--limit -5` would otherwise run
+    // quietly with the default limit instead of failing on the typo.
+    const nextNumber = (label: string, min: number): number => {
       const value = Number(next());
-      if (!Number.isFinite(value)) {
-        fail(`${label} must be a number`);
+      if (!Number.isInteger(value) || value < min) {
+        fail(`${label} must be a whole number of at least ${min}`);
       }
       return value;
     };
@@ -161,7 +164,7 @@ function parseFlags(argv: string[]): Flags {
         flags.index = next();
         break;
       case "--id":
-        flags.id = nextNumber("--id");
+        flags.id = nextNumber("--id", 1);
         break;
       case "--from":
         flags.from = next();
@@ -182,13 +185,13 @@ function parseFlags(argv: string[]): Flags {
         flags.mailbox = next();
         break;
       case "--limit":
-        flags.limit = nextNumber("--limit");
+        flags.limit = nextNumber("--limit", 1);
         break;
       case "--offset":
-        flags.offset = nextNumber("--offset");
+        flags.offset = nextNumber("--offset", 0);
         break;
       case "--max-body":
-        flags.maxBody = nextNumber("--max-body");
+        flags.maxBody = nextNumber("--max-body", 1);
         break;
       case "--read":
         flags.read = true;
