@@ -10,7 +10,14 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { launchEnabled, LOCATE_MESSAGE_HANDLER, mailMessageRef, probeMessage } from "../src/mail-bridge.ts";
+import {
+  launchEnabled,
+  LOCATE_MESSAGE_HANDLER,
+  mailMessageRef,
+  PROBE_SCRIPT,
+  probeMessage,
+} from "../src/mail-bridge.ts";
+import { MOVE_SCRIPT, SET_STATUS_SCRIPT } from "../src/mail-write.ts";
 import { runOsascript } from "../src/osascript.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "applemailmcp-bridge-"));
@@ -156,20 +163,57 @@ describe("Mail not running (#24)", () => {
     assert.equal(probe.subject, "Subject");
   });
 
-  it("guards again inside the script, so a quit mid-call cannot relaunch Mail", () => {
-    // The process check and the Apple Event are not atomic; this line runs in
-    // the same osascript process, immediately before the first tell.
-    assert.match(
-      LOCATE_MESSAGE_HANDLER,
-      /if not \(application "Mail" is running\) then error "Mail is not running"[\s\S]*tell application "Mail"/,
-    );
+  it("guards every tell in every Mail script, not just the first", () => {
+    // The process check and each Apple Event are separated in time, so each
+    // tell re-checks in its own osascript run. Counting is not enough: the
+    // guard has to come before the tell it protects.
+    for (const [name, script] of [
+      ["probe", PROBE_SCRIPT],
+      ["status", SET_STATUS_SCRIPT + LOCATE_MESSAGE_HANDLER],
+      ["move", MOVE_SCRIPT + LOCATE_MESSAGE_HANDLER],
+    ] as const) {
+      const steps = [...script.matchAll(/my requireMail\(\)|tell application "Mail"/g)];
+      assert.ok(steps.length > 0, `${name}: no tell found`);
+      let guarded = false;
+      for (const step of steps) {
+        if (step[0] === "my requireMail()") {
+          guarded = true;
+        } else {
+          assert.ok(guarded, `${name}: a tell at ${step.index} is not preceded by its own guard`);
+          guarded = false;
+        }
+      }
+    }
+  });
+
+  it("stands aside when the launch opt-in is set, so Mail can be started", () => {
+    // The guard would otherwise refuse before any tell, and APPLEMAIL_LAUNCH
+    // would never launch anything.
+    const s = stub("optin", { stdout: "S\u001fa@b\u001ffalse\u001ffalse" });
+    probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => false, env: { APPLEMAIL_LAUNCH: "1" } });
+    assert.match(s.script(), /^property allowLaunch : true\n/);
+    const off = stub("optout", { stdout: "S\u001fa@b\u001ffalse\u001ffalse" });
+    probeMessage(ref, { osascriptPath: off.path, isMailRunning: () => true, env: {} });
+    assert.match(off.script(), /^property allowLaunch : false\n/);
+    assert.match(off.script(), /on requireMail\(\)\s+if allowLaunch then return/);
   });
 
   it("explains a mid-call quit as nothing having been done", () => {
-    const s = stub("quit-midway", { stderr: 'execution error: Mail is not running (-2700)', status: 1 });
+    const s = stub("quit-midway", { stderr: "execution error: AppleMailMCP: Mail is not running (-2700)", status: 1 });
     assert.throws(
       () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true }),
-      /quit part-way; nothing was done\. Reopen Mail and retry/,
+      /Mail\.app quit part-way through this call, so nothing was done/,
+    );
+  });
+
+  it("does not mistake a mailbox named like the sentinel for a mid-call quit", () => {
+    const s = stub("lookalike", {
+      stderr: 'execution error: Mail got an error: Can’t get mailbox "Mail is not running" of account id "A". (-1728)',
+      status: 1,
+    });
+    assert.throws(
+      () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true }),
+      /no such mailbox or account; the index may be out of date/,
     );
   });
 

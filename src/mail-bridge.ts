@@ -61,13 +61,33 @@ export function refArgs(ref: MailMessageRef): string[] {
  * missing one is an error naming what was looked for rather than whichever
  * message happened to be first.
  */
+/**
+ * The sentinel the in-script guard raises, distinctive so it cannot be
+ * confused with an error that merely quotes a mailbox name.
+ */
+export const NOT_RUNNING_SENTINEL = "AppleMailMCP: Mail is not running";
+
+/**
+ * Re-checks that Mail is running in the same osascript run, immediately before
+ * a `tell`. Asking whether an application is running never launches it;
+ * telling it anything does. Called before every `tell` in every Mail script,
+ * because the process check and each Apple Event are separated in time and
+ * Mail can quit in between.
+ *
+ * `allowLaunch` is written into the script as a literal by runMailScript, not
+ * taken from argv: with APPLEMAIL_LAUNCH=1 the caller has asked for Mail to be
+ * started, so the guard must stand aside.
+ */
+export const REQUIRE_MAIL_HANDLER = `
+on requireMail()
+  if allowLaunch then return
+  if not (application "Mail" is running) then error "${NOT_RUNNING_SENTINEL}"
+end requireMail
+`;
+
 export const LOCATE_MESSAGE_HANDLER = `
 on locateMessage(accountId, mailboxName, messageId)
-  -- Second guard, inside the same osascript run as the tell below, so Mail
-  -- quitting after the process check cannot end in Mail being relaunched.
-  -- Asking whether an application is running never launches it; telling it
-  -- anything does.
-  if not (application "Mail" is running) then error "Mail is not running"
+  my requireMail()
   tell application "Mail"
     if accountId is "" then
       set theMailbox to mailbox mailboxName
@@ -105,7 +125,14 @@ export function runMailScript(script: string, args: string[], options: MailRunOp
         "this tool launch it — which also starts a sync.",
     );
   }
-  return runOsascript(script, args, { ...runOptions, app: "Mail", explain: explain ?? explainMailFailure });
+  // A boolean this code computes, never caller text, so writing it into the
+  // script cannot inject anything.
+  const prelude = `property allowLaunch : ${launchEnabled(env) ? "true" : "false"}\n`;
+  return runOsascript(prelude + script + REQUIRE_MAIL_HANDLER, args, {
+    ...runOptions,
+    app: "Mail",
+    explain: explain ?? explainMailFailure,
+  });
 }
 
 export function launchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -120,9 +147,10 @@ export type MailProbe = {
   flagged: boolean;
 };
 
-const PROBE_SCRIPT = `
+export const PROBE_SCRIPT = `
 on run argv
   set theMessage to locateMessage(item 1 of argv, item 2 of argv, (item 3 of argv) as integer)
+  my requireMail()
   tell application "Mail"
     set fields to {subject of theMessage, sender of theMessage, read status of theMessage as text, flagged status of theMessage as text}
   end tell
@@ -133,8 +161,10 @@ ${LOCATE_MESSAGE_HANDLER}`;
 
 /** Mail-specific wording; the shared runner covers Automation denials and a missing app. */
 export function explainMailFailure(message: string): string | null {
-  if (/Mail is not running/i.test(message)) {
-    return `${message}. It was running when this started and quit part-way; nothing was done. Reopen Mail and retry.`;
+  if (message.includes(NOT_RUNNING_SENTINEL)) {
+    return (
+      `Mail.app quit part-way through this call, so nothing was done. Reopen Mail and retry. (${message})`
+    );
   }
   if (/No message with id/i.test(message)) {
     return `${message}. Mail.app no longer has it there — it may have been moved or deleted since the index was read.`;

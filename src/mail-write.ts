@@ -210,6 +210,7 @@ on run argv
   set wanted to (item 5 of argv is "1")
   set whichStatus to item 6 of argv
   if whichStatus is not "flagged" and whichStatus is not "read" then error "Unknown status " & whichStatus
+  my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
@@ -218,6 +219,7 @@ on run argv
   considering case
     if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
   end considering
+  my requireMail()
   tell application "Mail"
     if whichStatus is "flagged" then
       set wasSet to flagged status of theMessage
@@ -357,12 +359,14 @@ on run argv
   set expectedHeader to item 4 of argv
   set destinationName to item 5 of argv
   set settleSeconds to (item 6 of argv) as integer
+  my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
   considering case
     if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
   end considering
+  my requireMail()
   tell application "Mail"
     if accountId is "" then
       set destinationMailbox to mailbox destinationName
