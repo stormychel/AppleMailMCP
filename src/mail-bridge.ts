@@ -169,8 +169,10 @@ ${LOCATE_MESSAGE_HANDLER}`;
 
 /** Mail-specific wording; the shared runner covers Automation denials and a missing app. */
 export function explainMailFailure(message: string): string | null {
-  // Matched on the error number, which only this guard can raise.
-  if (new RegExp(`\\(${NOT_RUNNING_ERRNO}\\)`).test(message)) {
+  // Matched on the error number where osascript prints it, at the very end:
+  // verified that `error "…" number 8001` writes `… (8001)\n`. Anchored so a
+  // mailbox named "Archive (8001)" quoted mid-message cannot pose as it.
+  if (new RegExp(`\\(${NOT_RUNNING_ERRNO}\\)$`).test(message.trim())) {
     return (
       `Mail.app quit part-way through this call, so nothing was done. Reopen Mail and retry. (${message})`
     );

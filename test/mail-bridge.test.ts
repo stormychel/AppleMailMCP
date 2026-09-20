@@ -206,6 +206,17 @@ describe("Mail not running (#24)", () => {
     );
   });
 
+  it("does not mistake a mailbox named after the guard's error number either", () => {
+    const s = stub("errno-lookalike", {
+      stderr: 'execution error: Mail got an error: Can’t get mailbox "Archive (8001)" of account id "A". (-1728)',
+      status: 1,
+    });
+    assert.throws(
+      () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true }),
+      /no such mailbox or account; the index may be out of date/,
+    );
+  });
+
   it("does not mistake a mailbox named like the sentinel for a mid-call quit", () => {
     const s = stub("lookalike", {
       // Named after the sentinel itself: only the error number tells them apart.
