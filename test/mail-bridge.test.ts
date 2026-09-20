@@ -199,7 +199,7 @@ describe("Mail not running (#24)", () => {
   });
 
   it("explains a mid-call quit as nothing having been done", () => {
-    const s = stub("quit-midway", { stderr: "execution error: AppleMailMCP: Mail is not running (-2700)", status: 1 });
+    const s = stub("quit-midway", { stderr: "execution error: AppleMailMCP: Mail is not running (8001)", status: 1 });
     assert.throws(
       () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true }),
       /Mail\.app quit part-way through this call, so nothing was done/,
@@ -208,7 +208,8 @@ describe("Mail not running (#24)", () => {
 
   it("does not mistake a mailbox named like the sentinel for a mid-call quit", () => {
     const s = stub("lookalike", {
-      stderr: 'execution error: Mail got an error: Can’t get mailbox "Mail is not running" of account id "A". (-1728)',
+      // Named after the sentinel itself: only the error number tells them apart.
+      stderr: 'execution error: Mail got an error: Can’t get mailbox "AppleMailMCP: Mail is not running" of account id "A". (-1728)',
       status: 1,
     });
     assert.throws(

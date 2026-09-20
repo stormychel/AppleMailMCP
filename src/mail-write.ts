@@ -382,22 +382,28 @@ on run argv
     on error moveError
       error "Move outcome unknown: " & moveError
     end try
-    try
-      set waited to 0
-      repeat while waited < settleSeconds * 2
+  end tell
+  -- The wait runs outside the tell, so each poll re-checks that Mail is still
+  -- running: a 20-second loop is long enough for Mail to quit inside it, and
+  -- an unguarded query would then relaunch it.
+  try
+    set waited to 0
+    repeat while waited < settleSeconds * 2
+      my requireMail()
+      tell application "Mail"
         set candidates to (messages of destinationMailbox whose message id is expectedHeader)
         repeat with candidate in candidates
           set candidateId to id of candidate
           if existingIds does not contain candidateId then return candidateId as text
         end repeat
-        delay 0.5
-        set waited to waited + 1
-      end repeat
-    on error
-      -- The move call returned, so the message went; only its new id is unknown.
-      return "moved"
-    end try
-  end tell
+      end tell
+      delay 0.5
+      set waited to waited + 1
+    end repeat
+  on error
+    -- The move call returned, so the message went; only its new id is unknown.
+    return "moved"
+  end try
   return "moved"
 end run
 ${LOCATE_MESSAGE_HANDLER}`;

@@ -68,6 +68,14 @@ export function refArgs(ref: MailMessageRef): string[] {
 export const NOT_RUNNING_SENTINEL = "AppleMailMCP: Mail is not running";
 
 /**
+ * The error number the guard raises with it. Text is not enough on its own:
+ * a mailbox could be named after the sentinel and appear inside an ordinary
+ * "Can't get mailbox …" error. An error number cannot be spelled by data.
+ * 8001 is inside the range AppleScript leaves to scripts (-2700 and 1000+).
+ */
+export const NOT_RUNNING_ERRNO = 8001;
+
+/**
  * Re-checks that Mail is running in the same osascript run, immediately before
  * a `tell`. Asking whether an application is running never launches it;
  * telling it anything does. Called before every `tell` in every Mail script,
@@ -81,7 +89,7 @@ export const NOT_RUNNING_SENTINEL = "AppleMailMCP: Mail is not running";
 export const REQUIRE_MAIL_HANDLER = `
 on requireMail()
   if allowLaunch then return
-  if not (application "Mail" is running) then error "${NOT_RUNNING_SENTINEL}"
+  if not (application "Mail" is running) then error "${NOT_RUNNING_SENTINEL}" number ${NOT_RUNNING_ERRNO}
 end requireMail
 `;
 
@@ -161,7 +169,8 @@ ${LOCATE_MESSAGE_HANDLER}`;
 
 /** Mail-specific wording; the shared runner covers Automation denials and a missing app. */
 export function explainMailFailure(message: string): string | null {
-  if (message.includes(NOT_RUNNING_SENTINEL)) {
+  // Matched on the error number, which only this guard can raise.
+  if (new RegExp(`\\(${NOT_RUNNING_ERRNO}\\)`).test(message)) {
     return (
       `Mail.app quit part-way through this call, so nothing was done. Reopen Mail and retry. (${message})`
     );
