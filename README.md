@@ -142,7 +142,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 This is where blast radius appears. Nothing here ships until Stages 1–3 are solid.
 
 - [x] AppleScript bridge via `osascript` — this half cannot use the SQLite path. One runner (`src/osascript.ts`) now serves Mail, Calendar and Reminders: script on stdin, every value as argv, a 10-minute timeout (long enough to answer the first-run Automation prompt), and plain-language errors for a missing Automation grant or app. `src/mail-bridge.ts` maps an index ROWID to the same message in Mail.app — verified on this Mac that Mail's AppleScript message `id` is the ROWID, the `imap://` account part is the AppleScript `account id`, and the decoded path addresses the mailbox, nested ones included; `local://` is an On My Mac mailbox. `applemail bridge-check --id <n>` asks Mail for that message, read-only. No write tool exists yet
-- [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message` and `mark_read` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
+- [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message`, `mark_read` and `move_to_mailbox` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
 - [ ] **Draft-first default**: compose creates a draft; actually sending is a separate, explicitly-confirmed call
 - [x] Config switch defaulting to read-only, so the write tools aren't even registered unless enabled — `APPLEMAIL_ENABLE_WRITE=1`, separate from Calendar's and Reminders' switches, and forced off in the deploy smoke check
 - [ ] Handle Mail.app not running, and the first-run TCC Automation prompt
@@ -393,6 +393,7 @@ node src/cli.ts bridge-check --id 121906   # asks Mail.app for the same message,
 node src/cli.ts flag --id 121906 --dry-run
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts flag --id 121906   # and unflag to undo
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts mark-read --id 121906   # and mark-unread to undo
+APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts move --id 121906 --dest 'imap://<account>/Archive'   # prints the new id
 node src/cli.ts list-mailboxes
 node src/cli.ts list-accounts
 node src/cli.ts mcp          # stdio MCP server
@@ -441,7 +442,9 @@ For development, point a project-scoped registration at the working tree instead
 
 ### Tools
 
-Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message` and `mark_read`. No send, reply, move or draft verb exists yet.
+Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_read` and `move_to_mailbox`. No send, reply or draft verb exists yet.
+
+**A move changes the message's id.** Checked on this Mac: moving a message to Archive and back took it from 128700 to 128701 to 128702, with its Message-ID intact, and the copy took about four seconds to appear. `move_to_mailbox` waits up to 20 seconds for it, finds it in the destination by Message-ID (ignoring any copies already there), and returns that id. If it has not appeared in time, `newId` is null and the note says to search for it rather than move it again.
 
 | Tool | Arguments |
 |---|---|
@@ -452,6 +455,7 @@ Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message` and `mark
 | `list_accounts` | — |
 | `flag_message` | `id`, `flagged`, `dryRun` — **only registered when `APPLEMAIL_ENABLE_WRITE=1`**. Confirms the Message-ID in Mail.app before changing anything |
 | `mark_read` | `id`, `read`, `dryRun` — same switch and the same Message-ID check |
+| `move_to_mailbox` | `id`, `mailbox` (a url exactly as `list_mailboxes` returns it), `dryRun` — same switch and check. **Returns `newId`**: Mail files a moved message as a new one, so the old id stops working. Same account only |
 
 A zero-result search returns `"note": "…not found locally"`. That wording is deliberate and load-bearing: the local store holds only what is synced to this Mac, and an over-confident "no such email" is the failure that motivated the project.
 
@@ -499,13 +503,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 319 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 332 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 319 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 332 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

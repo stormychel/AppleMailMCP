@@ -8,7 +8,7 @@
 
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
-import { setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import { moveMessage, setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
@@ -24,6 +24,7 @@ const USAGE = `Usage:
   applemail unflag --id <n> [--dry-run]    (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-read --id <n> [--dry-run]   (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-unread --id <n> [--dry-run] (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail move --id <n> --dest <mailbox url> [--dry-run]  (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -128,6 +129,19 @@ async function main(): Promise<void> {
       );
       return;
     }
+    if (command === "move") {
+      if (!flags.dryRun && !writeEnabled()) {
+        fail(`writing is disabled. Set ${WRITE_ENV}=1 to allow it, or pass --dry-run to see what would change.`);
+      }
+      if (flags.id === undefined) {
+        fail("--id is required for move");
+      }
+      if (!flags.dest) {
+        fail("--dest is required for move: a mailbox url exactly as list-mailboxes prints it");
+      }
+      printJson(moveMessage(session.index, flags.id, flags.dest, { dryRun: flags.dryRun === true }));
+      return;
+    }
     if (command === "list-mailboxes") {
       printJson({ mailboxes: listMailboxes(session.index) });
       return;
@@ -160,6 +174,7 @@ type Flags = {
   offset?: number;
   maxBody?: number;
   dryRun?: boolean;
+  dest?: string;
 };
 
 function parseFlags(argv: string[]): Flags {
@@ -248,6 +263,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--dry-run":
         flags.dryRun = true;
+        break;
+      case "--dest":
+        flags.dest = next();
         break;
       default:
         fail(`unknown option: ${arg}`);
