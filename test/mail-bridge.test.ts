@@ -156,6 +156,23 @@ describe("Mail not running (#24)", () => {
     assert.equal(probe.subject, "Subject");
   });
 
+  it("guards again inside the script, so a quit mid-call cannot relaunch Mail", () => {
+    // The process check and the Apple Event are not atomic; this line runs in
+    // the same osascript process, immediately before the first tell.
+    assert.match(
+      LOCATE_MESSAGE_HANDLER,
+      /if not \(application "Mail" is running\) then error "Mail is not running"[\s\S]*tell application "Mail"/,
+    );
+  });
+
+  it("explains a mid-call quit as nothing having been done", () => {
+    const s = stub("quit-midway", { stderr: 'execution error: Mail is not running (-2700)', status: 1 });
+    assert.throws(
+      () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true }),
+      /quit part-way; nothing was done\. Reopen Mail and retry/,
+    );
+  });
+
   it("reads the launch opt-in the same way as the write switches", () => {
     assert.equal(launchEnabled({}), false);
     assert.equal(launchEnabled({ APPLEMAIL_LAUNCH: "0" }), false);

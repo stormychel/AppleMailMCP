@@ -75,7 +75,12 @@ function formatDuration(ms: number): string {
  * no Automation grant, cannot launch anything, and answers in ~40ms.
  */
 export function appIsRunning(processName: string): boolean {
-  return spawnSync("/usr/bin/pgrep", ["-x", processName], { encoding: "utf8" }).status === 0;
+  // -U: this user's processes only. The same app running in another logged-in
+  // user's session is not ours to talk to, and counting it would let Launch
+  // Services start a second copy here — the launch the check exists to avoid.
+  const uid = process.getuid?.();
+  const args = uid === undefined ? ["-x", processName] : ["-U", String(uid), "-x", processName];
+  return spawnSync("/usr/bin/pgrep", args, { encoding: "utf8" }).status === 0;
 }
 
 export function explainOsascriptFailure(

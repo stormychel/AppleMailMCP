@@ -145,7 +145,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message`, `mark_read` and `move_to_mailbox` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
 - [ ] **Draft-first default**: compose creates a draft; actually sending is a separate, explicitly-confirmed call
 - [x] Config switch defaulting to read-only, so the write tools aren't even registered unless enabled — `APPLEMAIL_ENABLE_WRITE=1`, separate from Calendar's and Reminders' switches, and forced off in the deploy smoke check
-- [x] Handle Mail.app not running, and the first-run TCC Automation prompt — **refuse by default** (#24). Every Mail script checks the process list first (`pgrep`, ~40ms, no Automation grant, cannot launch anything) and fails with "Mail.app is not running" rather than letting `tell application "Mail"` start it and a sync. `APPLEMAIL_LAUNCH=1` opts into launching. The first-run Automation prompt blocks `osascript` until it is answered, which the runner's 10-minute timeout allows for; a denial comes back as -1743 with where to grant it
+- [x] Handle Mail.app not running, and the first-run TCC Automation prompt — **refuse by default** (#24). Every Mail script checks the process list first (`pgrep -U <this user>`, ~40ms, no Automation grant, cannot launch anything), and each script re-checks inside its own osascript run before the first `tell`, so Mail quitting in between cannot end in it being relaunched and fails with "Mail.app is not running" rather than letting `tell application "Mail"` start it and a sync. `APPLEMAIL_LAUNCH=1` opts into launching. The first-run Automation prompt blocks `osascript` until it is answered, which the runner's 10-minute timeout allows for; a denial comes back as -1743 with where to grant it
 
 ### Stage 5 — hardening
 
@@ -505,13 +505,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 337 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 339 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 337 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 339 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

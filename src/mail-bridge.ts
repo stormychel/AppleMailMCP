@@ -63,6 +63,11 @@ export function refArgs(ref: MailMessageRef): string[] {
  */
 export const LOCATE_MESSAGE_HANDLER = `
 on locateMessage(accountId, mailboxName, messageId)
+  -- Second guard, inside the same osascript run as the tell below, so Mail
+  -- quitting after the process check cannot end in Mail being relaunched.
+  -- Asking whether an application is running never launches it; telling it
+  -- anything does.
+  if not (application "Mail" is running) then error "Mail is not running"
   tell application "Mail"
     if accountId is "" then
       set theMailbox to mailbox mailboxName
@@ -128,6 +133,9 @@ ${LOCATE_MESSAGE_HANDLER}`;
 
 /** Mail-specific wording; the shared runner covers Automation denials and a missing app. */
 export function explainMailFailure(message: string): string | null {
+  if (/Mail is not running/i.test(message)) {
+    return `${message}. It was running when this started and quit part-way; nothing was done. Reopen Mail and retry.`;
+  }
   if (/No message with id/i.test(message)) {
     return `${message}. Mail.app no longer has it there — it may have been moved or deleted since the index was read.`;
   }
