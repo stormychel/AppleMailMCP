@@ -67,6 +67,17 @@ function formatDuration(ms: number): string {
   return `${ms}ms`;
 }
 
+/**
+ * Whether the app is already running, asked of the process list rather than
+ * of the app: `tell application "Mail"` launches it, and even
+ * `application "Mail" is running` goes through osascript, which the tests
+ * replace with a stub that cannot tell one script from another. pgrep needs
+ * no Automation grant, cannot launch anything, and answers in ~40ms.
+ */
+export function appIsRunning(processName: string): boolean {
+  return spawnSync("/usr/bin/pgrep", ["-x", processName], { encoding: "utf8" }).status === 0;
+}
+
 export function explainOsascriptFailure(
   stderr: string,
   options: Pick<RunOptions, "app" | "explain">,

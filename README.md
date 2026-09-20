@@ -145,7 +145,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message`, `mark_read` and `move_to_mailbox` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
 - [ ] **Draft-first default**: compose creates a draft; actually sending is a separate, explicitly-confirmed call
 - [x] Config switch defaulting to read-only, so the write tools aren't even registered unless enabled — `APPLEMAIL_ENABLE_WRITE=1`, separate from Calendar's and Reminders' switches, and forced off in the deploy smoke check
-- [ ] Handle Mail.app not running, and the first-run TCC Automation prompt
+- [x] Handle Mail.app not running, and the first-run TCC Automation prompt — **refuse by default** (#24). Every Mail script checks the process list first (`pgrep`, ~40ms, no Automation grant, cannot launch anything) and fails with "Mail.app is not running" rather than letting `tell application "Mail"` start it and a sync. `APPLEMAIL_LAUNCH=1` opts into launching. The first-run Automation prompt blocks `osascript` until it is answered, which the runner's 10-minute timeout allows for; a denial comes back as -1743 with where to grant it
 
 ### Stage 5 — hardening
 
@@ -444,6 +444,8 @@ For development, point a project-scoped registration at the working tree instead
 
 Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_read` and `move_to_mailbox`. No send, reply or draft verb exists yet.
 
+**Mail.app has to be open.** A write, and the read-only `bridge-check`, refuse when Mail is not running rather than launching it: a background agent starting Mail also starts a full sync. Set `APPLEMAIL_LAUNCH=1` to allow launching instead. A dry run never needs Mail. There is no way to ask macOS whether Automation is already permitted without prompting, so the first write of a session may sit on that prompt — the runner waits up to 10 minutes for it, and a denial is reported as such with where to grant it.
+
 **A move changes the message's id.** Checked on this Mac: moving a message to Archive and back took it from 128700 to 128701 to 128702, with its Message-ID intact, and the copy took about four seconds to appear. `move_to_mailbox` waits up to 20 seconds for it, finds it in the destination by Message-ID (ignoring any copies already there), and returns that id. If it has not appeared in time, `newId` is null and the note says to search for it rather than move it again.
 
 | Tool | Arguments |
@@ -503,13 +505,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 332 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 337 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 332 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 337 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

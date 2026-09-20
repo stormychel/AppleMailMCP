@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
-import { runOsascript, type RunOptions } from "./osascript.ts";
+import { appIsRunning, runOsascript, type RunOptions } from "./osascript.ts";
 import { parseMailboxUrl } from "./store.ts";
 
 /**
@@ -76,6 +76,38 @@ on locateMessage(accountId, mailboxName, messageId)
 end locateMessage
 `;
 
+export const LAUNCH_ENV = "APPLEMAIL_LAUNCH";
+
+export type MailRunOptions = Omit<RunOptions, "app" | "explain"> & {
+  /** Overridden in tests; by default the process list is consulted. */
+  isMailRunning?: () => boolean;
+  env?: NodeJS.ProcessEnv;
+};
+
+/**
+ * Every Mail script goes through here, so the same rule applies to reads and
+ * writes: if Mail is not running, say so rather than starting it (#24).
+ * `tell application "Mail"` launches Mail silently, and a background agent
+ * starting Mail — and a full sync with it — is not something to do unasked.
+ * `APPLEMAIL_LAUNCH=1` opts into the old behaviour.
+ */
+export function runMailScript(script: string, args: string[], options: MailRunOptions & { explain?: (message: string) => string | null } = {}): string | null {
+  const { isMailRunning, env, explain, ...runOptions } = options;
+  const running = isMailRunning ? isMailRunning() : appIsRunning("Mail");
+  if (!running && !launchEnabled(env)) {
+    throw new Error(
+      `Mail.app is not running, so this cannot be done. Open Mail and retry, or set ${LAUNCH_ENV}=1 to let ` +
+        "this tool launch it — which also starts a sync.",
+    );
+  }
+  return runOsascript(script, args, { ...runOptions, app: "Mail", explain: explain ?? explainMailFailure });
+}
+
+export function launchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[LAUNCH_ENV];
+  return value === "1" || value?.toLowerCase() === "true";
+}
+
 export type MailProbe = {
   subject: string;
   sender: string;
@@ -110,15 +142,8 @@ export function explainMailFailure(message: string): string | null {
  * how the bridge is checked end to end before anything is ever written
  * through it, and it changes nothing — not even the read flag.
  */
-export function probeMessage(
-  ref: MailMessageRef,
-  options: Omit<RunOptions, "app" | "explain"> = {},
-): MailProbe {
-  const out = runOsascript(PROBE_SCRIPT, refArgs(ref), {
-    ...options,
-    app: "Mail",
-    explain: explainMailFailure,
-  });
+export function probeMessage(ref: MailMessageRef, options: MailRunOptions = {}): MailProbe {
+  const out = runMailScript(PROBE_SCRIPT, refArgs(ref), options);
   const [subject = "", sender = "", read = "", flagged = ""] = (out ?? "").split("\u001f");
   return { subject, sender, read: read === "true", flagged: flagged === "true" };
 }

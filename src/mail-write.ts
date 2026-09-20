@@ -12,9 +12,10 @@ import {
   LOCATE_MESSAGE_HANDLER,
   mailMessageRef,
   refArgs,
+  runMailScript,
   type MailMessageRef,
+  type MailRunOptions,
 } from "./mail-bridge.ts";
-import { runOsascript } from "./osascript.ts";
 
 export const WRITE_ENV = "APPLEMAIL_ENABLE_WRITE";
 
@@ -30,10 +31,8 @@ export function writeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return value === "1" || value?.toLowerCase() === "true";
 }
 
-export type WriteOptions = {
+export type WriteOptions = MailRunOptions & {
   dryRun?: boolean;
-  osascriptPath?: string;
-  timeoutMs?: number;
 };
 
 type TargetRow = {
@@ -155,12 +154,7 @@ function setStatus(
       arguments: args,
     };
   }
-  const out = runOsascript(SET_STATUS_SCRIPT, args, {
-    app: "Mail",
-    osascriptPath: options.osascriptPath,
-    timeoutMs: options.timeoutMs,
-    explain: explainWriteFailure,
-  });
+  const out = runMailScript(SET_STATUS_SCRIPT, args, { ...options, explain: explainWriteFailure });
   const fields = (out ?? "").split("\u001f");
   const [before, after] = fields;
   // Mail answered, but not in the shape this script returns. Reading defaults
@@ -317,12 +311,7 @@ export function moveMessage(
       arguments: args,
     };
   }
-  const out = runOsascript(MOVE_SCRIPT, args, {
-    app: "Mail",
-    osascriptPath: options.osascriptPath,
-    timeoutMs: options.timeoutMs,
-    explain: explainWriteFailure,
-  });
+  const out = runMailScript(MOVE_SCRIPT, args, { ...options, explain: explainWriteFailure });
   // The script prints the new id, or "moved" when the move happened but the
   // copy had not shown up within the settle time. Anything else means the
   // answer cannot be trusted either way.

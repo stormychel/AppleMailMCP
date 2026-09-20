@@ -48,7 +48,7 @@ const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 
 export function createMailServer(
   sessionFactory: () => MailSession = () => openSession(),
-  options: { enableWrite?: boolean; osascriptPath?: string } = {},
+  options: { enableWrite?: boolean; osascriptPath?: string; isMailRunning?: () => boolean } = {},
 ): McpServer {
   const enableWrite = options.enableWrite ?? writeEnabled();
   const server = new McpServer({
@@ -206,6 +206,7 @@ export function createMailServer(
           setFlag(session.index, args.id, args.flagged, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
           }),
         ),
     );
@@ -230,6 +231,7 @@ export function createMailServer(
           setRead(session.index, args.id, args.read, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
           }),
         ),
     );
@@ -256,6 +258,7 @@ export function createMailServer(
           moveMessage(session.index, args.id, args.mailbox, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
           }),
         ),
     );

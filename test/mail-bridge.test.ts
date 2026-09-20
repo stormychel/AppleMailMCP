@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { LOCATE_MESSAGE_HANDLER, mailMessageRef, probeMessage } from "../src/mail-bridge.ts";
+import { launchEnabled, LOCATE_MESSAGE_HANDLER, mailMessageRef, probeMessage } from "../src/mail-bridge.ts";
 import { runOsascript } from "../src/osascript.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "applemailmcp-bridge-"));
@@ -77,7 +77,7 @@ describe("probeMessage, through a stub osascript", () => {
   it("passes the reference as argv, never as script text, and parses the answer", () => {
     const s = stub("probe", { stdout: "RE: Contact\u001fclyde@example.com\u001ftrue\u001ffalse" });
     const ref = mailMessageRef('imap://ACC/Weird "name"', 42);
-    const probe = probeMessage(ref, { osascriptPath: s.path });
+    const probe = probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => true });
     assert.deepEqual(probe, { subject: "RE: Contact", sender: "clyde@example.com", read: true, flagged: false });
     assert.deepEqual(s.args(), ["ACC", 'Weird "name"', "42"]);
     // The mailbox name only ever arrives as data.
@@ -87,7 +87,7 @@ describe("probeMessage, through a stub osascript", () => {
 
   it("sends an empty account for an On My Mac mailbox", () => {
     const s = stub("local", { stdout: "x\u001fy\u001ffalse\u001ftrue" });
-    const probe = probeMessage(mailMessageRef("local://FD5FD9EF/Outbox", 9), { osascriptPath: s.path });
+    const probe = probeMessage(mailMessageRef("local://FD5FD9EF/Outbox", 9), { osascriptPath: s.path, isMailRunning: () => true });
     assert.deepEqual(s.args(), ["", "Outbox", "9"]);
     assert.equal(probe.flagged, true);
   });
@@ -95,7 +95,7 @@ describe("probeMessage, through a stub osascript", () => {
   it("explains a message Mail.app no longer has where the index put it", () => {
     const s = stub("gone", { stderr: "execution error: No message with id 7 in mailbox INBOX (-2700)", status: 1 });
     assert.throws(
-      () => probeMessage(mailMessageRef("imap://ACC/INBOX", 7), { osascriptPath: s.path }),
+      () => probeMessage(mailMessageRef("imap://ACC/INBOX", 7), { osascriptPath: s.path, isMailRunning: () => true }),
       /may have been moved or deleted since the index was read/,
     );
   });
@@ -106,7 +106,7 @@ describe("probeMessage, through a stub osascript", () => {
       status: 1,
     });
     assert.throws(
-      () => probeMessage(mailMessageRef("imap://OLD/INBOX", 7), { osascriptPath: s.path }),
+      () => probeMessage(mailMessageRef("imap://OLD/INBOX", 7), { osascriptPath: s.path, isMailRunning: () => true }),
       /no such mailbox or account; the index may be out of date/,
     );
   });
@@ -134,5 +134,32 @@ describe("runOsascript", () => {
   it("returns null for a script that prints nothing", () => {
     const s = stub("empty", {});
     assert.equal(runOsascript("return", [], { app: "Mail", osascriptPath: s.path }), null);
+  });
+});
+
+describe("Mail not running (#24)", () => {
+  const ref = mailMessageRef("imap://ACC/INBOX", 7);
+
+  it("refuses rather than launching Mail, and says how to opt in", () => {
+    const s = stub("notrunning", { stdout: "x\u001fy\u001ffalse\u001ffalse" });
+    assert.throws(
+      () => probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => false, env: {} }),
+      /Mail\.app is not running.*Open Mail and retry, or set APPLEMAIL_LAUNCH=1/,
+    );
+    // Nothing was run: the stub never wrote its argument log.
+    assert.throws(() => s.args(), /ENOENT/);
+  });
+
+  it("goes ahead when Mail is running", () => {
+    const s = stub("running", { stdout: "Subject\u001fa@b\u001ftrue\u001ffalse" });
+    const probe = probeMessage(ref, { osascriptPath: s.path, isMailRunning: () => false, env: { APPLEMAIL_LAUNCH: "1" } });
+    assert.equal(probe.subject, "Subject");
+  });
+
+  it("reads the launch opt-in the same way as the write switches", () => {
+    assert.equal(launchEnabled({}), false);
+    assert.equal(launchEnabled({ APPLEMAIL_LAUNCH: "0" }), false);
+    assert.equal(launchEnabled({ APPLEMAIL_LAUNCH: "1" }), true);
+    assert.equal(launchEnabled({ APPLEMAIL_LAUNCH: "TRUE" }), true);
   });
 });

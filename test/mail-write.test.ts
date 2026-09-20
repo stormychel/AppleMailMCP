@@ -180,14 +180,14 @@ describe("flag and unflag on the CLI", () => {
 describe("setFlag, through a stub osascript", () => {
   it("sends the locate triple, the expected Message-ID and the wanted flag as argv", () => {
     const s = stub("flag", { stdout: "false\u001ftrue" });
-    const result = withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path }));
+    const result = withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true }));
     assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "flagged"]);
     assert.deepEqual(result, { id: 10, dryRun: false, flagged: true, changed: true, note: "Flagged in Mail.app." });
   });
 
   it("reports the flag Mail holds, and says when nothing had to change", () => {
     const s = stub("noop", { stdout: "false\u001ffalse" });
-    const result = withIndex((index) => setFlag(index, 10, false, { osascriptPath: s.path }));
+    const result = withIndex((index) => setFlag(index, 10, false, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true }));
     assert.equal(result.changed, false);
     assert.equal(result.note, "Already unflagged; nothing changed.");
     assert.equal(s.args()[4], "0");
@@ -196,7 +196,7 @@ describe("setFlag, through a stub osascript", () => {
   it("explains a Message-ID mismatch as a stale id, with nothing changed", () => {
     const s = stub("mismatch", { stderr: "execution error: Message-ID mismatch for id 10 (-2700)", status: 1 });
     assert.throws(
-      () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path })),
+      () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true })),
       /index may have been rebuilt.*Nothing was changed/,
     );
   });
@@ -210,7 +210,7 @@ describe("setFlag, through a stub osascript", () => {
     it(`fails on ${label} instead of reporting a flag it never saw`, () => {
       const s = stub(`shape-${label.replace(/\W+/g, "-")}`, { stdout });
       assert.throws(
-        () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path })),
+        () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true })),
         /unexpected answer.*flagged status is unknown.*check the message in Mail before retrying/,
       );
     });
@@ -218,11 +218,11 @@ describe("setFlag, through a stub osascript", () => {
 
   it("marks read and unread through the same checked script", () => {
     const s = stub("read", { stdout: "false\u001ftrue" });
-    const result = withIndex((index) => setRead(index, 10, true, { osascriptPath: s.path }));
+    const result = withIndex((index) => setRead(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true }));
     assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "read"]);
     assert.deepEqual(result, { id: 10, dryRun: false, read: true, changed: true, note: "Marked read in Mail.app." });
     const noop = stub("unread-noop", { stdout: "false\u001ffalse" });
-    const unread = withIndex((index) => setRead(index, 10, false, { osascriptPath: noop.path }));
+    const unread = withIndex((index) => setRead(index, 10, false, { osascriptPath: noop.path, isMailRunning: () => true }));
     assert.equal(unread.note, "Already unread; nothing changed.");
     assert.equal(unread.read, false);
   });
@@ -240,7 +240,7 @@ describe("setFlag, through a stub osascript", () => {
 
   it("flags through the MCP tool when the gate is on", async () => {
     const s = stub("mcp", { stdout: "false\u001ftrue" });
-    const server = createMailServer(open, { enableWrite: true, osascriptPath: s.path });
+    const server = createMailServer(open, { enableWrite: true, osascriptPath: s.path, isMailRunning: () => true });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "mailwrite-tests", version: "0" });
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
@@ -254,6 +254,28 @@ describe("setFlag, through a stub osascript", () => {
     } finally {
       await client.close();
     }
+  });
+});
+
+describe("writes when Mail is not running (#24)", () => {
+  it("refuses a flag, a read change and a move before running anything", () => {
+    const s = stub("write-notrunning", { stdout: "false\u001ftrue" });
+    const options = { osascriptPath: s.path, isMailRunning: () => false, env: {} };
+    const expected = /Mail\.app is not running.*APPLEMAIL_LAUNCH=1/;
+    assert.throws(() => withIndex((index) => setFlag(index, 10, true, options)), expected);
+    assert.throws(() => withIndex((index) => setRead(index, 10, true, options)), expected);
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, "imap://AAA-111/Sent%20Messages", options)),
+      expected,
+    );
+    assert.throws(() => s.args(), /ENOENT/);
+  });
+
+  it("still allows a dry run, which never needs Mail", () => {
+    const result = withIndex((index) =>
+      setFlag(index, 10, true, { dryRun: true, isMailRunning: () => false, env: {} }),
+    );
+    assert.equal(result.dryRun, true);
   });
 });
 
@@ -297,7 +319,7 @@ describe("moveMessage", () => {
 
   it("returns the message's new id, since the old one stops working", () => {
     const s = stub("move", { stdout: "12345" });
-    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path }));
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true }));
     assert.equal(result.newId, 12345);
     assert.match(result.note, /id is now 12345; 10 no longer refers to it\. Move 12345 back to undo/);
     assert.equal(s.args()[4], "Sent Messages");
@@ -305,7 +327,7 @@ describe("moveMessage", () => {
 
   it("reports a move whose copy has not arrived yet without claiming a new id", () => {
     const s = stub("move-slow", { stdout: "moved" });
-    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, settleSeconds: 3 }));
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, settleSeconds: 3 }));
     assert.equal(result.newId, null);
     assert.match(result.note, /not appeared in the destination after 3s.*rather than moving it again/);
   });
@@ -314,7 +336,7 @@ describe("moveMessage", () => {
     for (const stdout of ["", "12a", "moved twice"]) {
       const s = stub(`move-odd-${stdout.length}`, { stdout });
       assert.throws(
-        () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+        () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true })),
         /unexpected answer.*unknown whether message 10 moved/,
       );
     }
@@ -326,7 +348,7 @@ describe("moveMessage", () => {
       status: 1,
     });
     assert.throws(
-      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true })),
       /may or may not have moved\. Search for it before retrying/,
     );
   });
@@ -361,7 +383,7 @@ describe("moveMessage", () => {
   it("explains a Message-ID mismatch as a stale id, with nothing moved", () => {
     const s = stub("move-mismatch", { stderr: "execution error: Message-ID mismatch for id 10 (-2700)", status: 1 });
     assert.throws(
-      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path })),
+      () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, isMailRunning: () => true })),
       /index may have been rebuilt.*Nothing was changed/,
     );
   });
