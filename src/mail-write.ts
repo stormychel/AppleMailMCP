@@ -12,9 +12,10 @@ import {
   LOCATE_MESSAGE_HANDLER,
   mailMessageRef,
   refArgs,
+  runMailScript,
   type MailMessageRef,
+  type MailRunOptions,
 } from "./mail-bridge.ts";
-import { runOsascript } from "./osascript.ts";
 
 export const WRITE_ENV = "APPLEMAIL_ENABLE_WRITE";
 
@@ -30,10 +31,8 @@ export function writeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return value === "1" || value?.toLowerCase() === "true";
 }
 
-export type WriteOptions = {
+export type WriteOptions = MailRunOptions & {
   dryRun?: boolean;
-  osascriptPath?: string;
-  timeoutMs?: number;
 };
 
 type TargetRow = {
@@ -155,12 +154,7 @@ function setStatus(
       arguments: args,
     };
   }
-  const out = runOsascript(SET_STATUS_SCRIPT, args, {
-    app: "Mail",
-    osascriptPath: options.osascriptPath,
-    timeoutMs: options.timeoutMs,
-    explain: explainWriteFailure,
-  });
+  const out = runMailScript(SET_STATUS_SCRIPT, args, { ...options, explain: explainWriteFailure });
   const fields = (out ?? "").split("\u001f");
   const [before, after] = fields;
   // Mail answered, but not in the shape this script returns. Reading defaults
@@ -216,6 +210,7 @@ on run argv
   set wanted to (item 5 of argv is "1")
   set whichStatus to item 6 of argv
   if whichStatus is not "flagged" and whichStatus is not "read" then error "Unknown status " & whichStatus
+  my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
@@ -224,6 +219,7 @@ on run argv
   considering case
     if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
   end considering
+  my requireMail()
   tell application "Mail"
     if whichStatus is "flagged" then
       set wasSet to flagged status of theMessage
@@ -317,12 +313,7 @@ export function moveMessage(
       arguments: args,
     };
   }
-  const out = runOsascript(MOVE_SCRIPT, args, {
-    app: "Mail",
-    osascriptPath: options.osascriptPath,
-    timeoutMs: options.timeoutMs,
-    explain: explainWriteFailure,
-  });
+  const out = runMailScript(MOVE_SCRIPT, args, { ...options, explain: explainWriteFailure });
   // The script prints the new id, or "moved" when the move happened but the
   // copy had not shown up within the settle time. Anything else means the
   // answer cannot be trusted either way.
@@ -368,12 +359,14 @@ on run argv
   set expectedHeader to item 4 of argv
   set destinationName to item 5 of argv
   set settleSeconds to (item 6 of argv) as integer
+  my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
   considering case
     if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
   end considering
+  my requireMail()
   tell application "Mail"
     if accountId is "" then
       set destinationMailbox to mailbox destinationName
@@ -389,22 +382,28 @@ on run argv
     on error moveError
       error "Move outcome unknown: " & moveError
     end try
-    try
-      set waited to 0
-      repeat while waited < settleSeconds * 2
+  end tell
+  -- The wait runs outside the tell, so each poll re-checks that Mail is still
+  -- running: a 20-second loop is long enough for Mail to quit inside it, and
+  -- an unguarded query would then relaunch it.
+  try
+    set waited to 0
+    repeat while waited < settleSeconds * 2
+      my requireMail()
+      tell application "Mail"
         set candidates to (messages of destinationMailbox whose message id is expectedHeader)
         repeat with candidate in candidates
           set candidateId to id of candidate
           if existingIds does not contain candidateId then return candidateId as text
         end repeat
-        delay 0.5
-        set waited to waited + 1
-      end repeat
-    on error
-      -- The move call returned, so the message went; only its new id is unknown.
-      return "moved"
-    end try
-  end tell
+      end tell
+      delay 0.5
+      set waited to waited + 1
+    end repeat
+  on error
+    -- The move call returned, so the message went; only its new id is unknown.
+    return "moved"
+  end try
   return "moved"
 end run
 ${LOCATE_MESSAGE_HANDLER}`;

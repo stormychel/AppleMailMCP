@@ -5,7 +5,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
-import { runOsascript, type RunOptions } from "./osascript.ts";
+import { appIsRunning, runOsascript, type RunOptions } from "./osascript.ts";
 import { parseMailboxUrl } from "./store.ts";
 
 /**
@@ -61,8 +61,41 @@ export function refArgs(ref: MailMessageRef): string[] {
  * missing one is an error naming what was looked for rather than whichever
  * message happened to be first.
  */
+/**
+ * The sentinel the in-script guard raises, distinctive so it cannot be
+ * confused with an error that merely quotes a mailbox name.
+ */
+export const NOT_RUNNING_SENTINEL = "AppleMailMCP: Mail is not running";
+
+/**
+ * The error number the guard raises with it. Text is not enough on its own:
+ * a mailbox could be named after the sentinel and appear inside an ordinary
+ * "Can't get mailbox …" error. An error number cannot be spelled by data.
+ * 8001 is inside the range AppleScript leaves to scripts (-2700 and 1000+).
+ */
+export const NOT_RUNNING_ERRNO = 8001;
+
+/**
+ * Re-checks that Mail is running in the same osascript run, immediately before
+ * a `tell`. Asking whether an application is running never launches it;
+ * telling it anything does. Called before every `tell` in every Mail script,
+ * because the process check and each Apple Event are separated in time and
+ * Mail can quit in between.
+ *
+ * `allowLaunch` is written into the script as a literal by runMailScript, not
+ * taken from argv: with APPLEMAIL_LAUNCH=1 the caller has asked for Mail to be
+ * started, so the guard must stand aside.
+ */
+export const REQUIRE_MAIL_HANDLER = `
+on requireMail()
+  if allowLaunch then return
+  if not (application "Mail" is running) then error "${NOT_RUNNING_SENTINEL}" number ${NOT_RUNNING_ERRNO}
+end requireMail
+`;
+
 export const LOCATE_MESSAGE_HANDLER = `
 on locateMessage(accountId, mailboxName, messageId)
+  my requireMail()
   tell application "Mail"
     if accountId is "" then
       set theMailbox to mailbox mailboxName
@@ -76,6 +109,45 @@ on locateMessage(accountId, mailboxName, messageId)
 end locateMessage
 `;
 
+export const LAUNCH_ENV = "APPLEMAIL_LAUNCH";
+
+export type MailRunOptions = Omit<RunOptions, "app" | "explain"> & {
+  /** Overridden in tests; by default the process list is consulted. */
+  isMailRunning?: () => boolean;
+  env?: NodeJS.ProcessEnv;
+};
+
+/**
+ * Every Mail script goes through here, so the same rule applies to reads and
+ * writes: if Mail is not running, say so rather than starting it (#24).
+ * `tell application "Mail"` launches Mail silently, and a background agent
+ * starting Mail — and a full sync with it — is not something to do unasked.
+ * `APPLEMAIL_LAUNCH=1` opts into the old behaviour.
+ */
+export function runMailScript(script: string, args: string[], options: MailRunOptions & { explain?: (message: string) => string | null } = {}): string | null {
+  const { isMailRunning, env, explain, ...runOptions } = options;
+  const running = isMailRunning ? isMailRunning() : appIsRunning("Mail");
+  if (!running && !launchEnabled(env)) {
+    throw new Error(
+      `Mail.app is not running, so this cannot be done. Open Mail and retry, or set ${LAUNCH_ENV}=1 to let ` +
+        "this tool launch it — which also starts a sync.",
+    );
+  }
+  // A boolean this code computes, never caller text, so writing it into the
+  // script cannot inject anything.
+  const prelude = `property allowLaunch : ${launchEnabled(env) ? "true" : "false"}\n`;
+  return runOsascript(prelude + script + REQUIRE_MAIL_HANDLER, args, {
+    ...runOptions,
+    app: "Mail",
+    explain: explain ?? explainMailFailure,
+  });
+}
+
+export function launchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[LAUNCH_ENV];
+  return value === "1" || value?.toLowerCase() === "true";
+}
+
 export type MailProbe = {
   subject: string;
   sender: string;
@@ -83,9 +155,10 @@ export type MailProbe = {
   flagged: boolean;
 };
 
-const PROBE_SCRIPT = `
+export const PROBE_SCRIPT = `
 on run argv
   set theMessage to locateMessage(item 1 of argv, item 2 of argv, (item 3 of argv) as integer)
+  my requireMail()
   tell application "Mail"
     set fields to {subject of theMessage, sender of theMessage, read status of theMessage as text, flagged status of theMessage as text}
   end tell
@@ -96,6 +169,14 @@ ${LOCATE_MESSAGE_HANDLER}`;
 
 /** Mail-specific wording; the shared runner covers Automation denials and a missing app. */
 export function explainMailFailure(message: string): string | null {
+  // Matched on the error number where osascript prints it, at the very end:
+  // verified that `error "…" number 8001` writes `… (8001)\n`. Anchored so a
+  // mailbox named "Archive (8001)" quoted mid-message cannot pose as it.
+  if (new RegExp(`\\(${NOT_RUNNING_ERRNO}\\)$`).test(message.trim())) {
+    return (
+      `Mail.app quit part-way through this call, so nothing was done. Reopen Mail and retry. (${message})`
+    );
+  }
   if (/No message with id/i.test(message)) {
     return `${message}. Mail.app no longer has it there — it may have been moved or deleted since the index was read.`;
   }
@@ -110,15 +191,8 @@ export function explainMailFailure(message: string): string | null {
  * how the bridge is checked end to end before anything is ever written
  * through it, and it changes nothing — not even the read flag.
  */
-export function probeMessage(
-  ref: MailMessageRef,
-  options: Omit<RunOptions, "app" | "explain"> = {},
-): MailProbe {
-  const out = runOsascript(PROBE_SCRIPT, refArgs(ref), {
-    ...options,
-    app: "Mail",
-    explain: explainMailFailure,
-  });
+export function probeMessage(ref: MailMessageRef, options: MailRunOptions = {}): MailProbe {
+  const out = runMailScript(PROBE_SCRIPT, refArgs(ref), options);
   const [subject = "", sender = "", read = "", flagged = ""] = (out ?? "").split("\u001f");
   return { subject, sender, read: read === "true", flagged: flagged === "true" };
 }
