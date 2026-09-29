@@ -2,6 +2,15 @@
 
 MCP servers giving Claude Code read — and eventually write — access to Apple Mail, Calendar, Messages and Reminders on macOS.
 
+Despite the name, this is **one repo holding four servers** — Mail is only the first. Messages (iMessage/SMS) in particular lives here, not in a separate repo.
+
+| Server | MCP name | Server entry | CLI entry | Writes |
+|---|---|---|---|---|
+| Mail | `applemail` | `src/server.ts` | `src/cli.ts` | `flag_message`, `mark_read`, `move_to_mailbox`, behind `APPLEMAIL_ENABLE_WRITE=1` |
+| Calendar | `applecalendar` | `src/calendar-server.ts` | `src/calendar-cli.ts` | `create_event`, behind `APPLECAL_ENABLE_WRITE=1` |
+| Messages | `applemessages` | `src/messages-server.ts` | `src/messages-cli.ts` | none — no write path exists, not even gated |
+| Reminders | `applereminders` | `src/reminders-server.ts` | `src/reminders-cli.ts` | `create_reminder`, behind `APPLEREM_ENABLE_WRITE=1` |
+
 Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLite envelope index, body retrieval from `.emlx` on disk, and an MCP server over stdio. That solves the immediate problem (*"did Apple ever reply about X?"*) in milliseconds with no daemon, no Mail.app dependency, and no write risk. Stage 4 adds send/reply/organise via AppleScript, behind a flag that defaults off.
 
 **Calendar ships alongside it** as a second server (`applecalendar`) over the same snapshot machinery: read events from the local store, and create one through Calendar.app behind a gate that defaults off. See [Calendar](#calendar).
