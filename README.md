@@ -403,6 +403,7 @@ node src/cli.ts flag --id 121906 --dry-run
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts flag --id 121906   # and unflag to undo
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts mark-read --id 121906   # and mark-unread to undo
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts move --id 121906 --dest 'imap://<account>/Archive'   # prints the new id
+APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts move --id 121906 --dest 'local://<account>/Deleted' --cross-account   # another account: a copy, then a delete
 node src/cli.ts list-mailboxes
 node src/cli.ts list-accounts
 node src/cli.ts mcp          # stdio MCP server
@@ -455,7 +456,9 @@ Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_re
 
 **Mail.app has to be open.** A write, and the read-only `bridge-check`, refuse when Mail is not running rather than launching it: a background agent starting Mail also starts a full sync. Set `APPLEMAIL_LAUNCH=1` to allow launching instead. A dry run never needs Mail. There is no way to ask macOS whether Automation is already permitted without prompting, so the first write of a session may sit on that prompt — the runner waits up to 10 minutes for it, and a denial is reported as such with where to grant it.
 
-**A move changes the message's id.** Checked on this Mac: moving a message to Archive and back took it from 128700 to 128701 to 128702, with its Message-ID intact, and the copy took about four seconds to appear. `move_to_mailbox` waits up to 20 seconds for it, finds it in the destination by Message-ID (ignoring any copies already there), and returns that id. If it has not appeared in time, `newId` is null and the note says to search for it rather than move it again.
+**A move changes the message's id.** Checked on this Mac: moving a message to Archive and back took it from 128700 to 128701 to 128702, with its Message-ID intact, and the copy took about four seconds to appear. `move_to_mailbox` waits up to 20 seconds for it, finds it in the destination by Message-ID (ignoring any copies already there), and returns that id. If it has not appeared in time, `newId` is null and the note says to search for it rather than move it again. Every move also reports `sourceRemains`: whether the message is still in the mailbox it came from, asked of Mail by the id it had there.
+
+**A move to another account is a copy and a delete** (#66), which is why it needs `allowCrossAccount` on the call rather than just a destination url. Mail uploads the message to the other server and then deletes it here, so it can fail half-way and leave the message in both: that is what `sourceRemains: true` means, and nothing here can clear the leftover — there is no delete verb. The wait is a minute rather than 20 seconds, because the copy travels to another server. `local://` is an account like any other for this purpose: Inbox to On My Mac is a cross-account move.
 
 | Tool | Arguments |
 |---|---|
@@ -466,7 +469,7 @@ Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_re
 | `list_accounts` | — |
 | `flag_message` | `id`, `flagged`, `dryRun` — **only registered when `APPLEMAIL_ENABLE_WRITE=1`**. Confirms the Message-ID in Mail.app before changing anything |
 | `mark_read` | `id`, `read`, `dryRun` — same switch and the same Message-ID check |
-| `move_to_mailbox` | `id`, `mailbox` (a url exactly as `list_mailboxes` returns it), `dryRun` — same switch and check. **Returns `newId`**: Mail files a moved message as a new one, so the old id stops working. Same account only |
+| `move_to_mailbox` | `id`, `mailbox` (a url exactly as `list_mailboxes` returns it), `allowCrossAccount`, `dryRun` — same switch and check. **Returns `newId`**: Mail files a moved message as a new one, so the old id stops working. Another account needs `allowCrossAccount` |
 
 A zero-result search returns `"note": "…not found locally"`. That wording is deliberate and load-bearing: the local store holds only what is synced to this Mac, and an over-confident "no such email" is the failure that motivated the project.
 
@@ -514,13 +517,13 @@ Calendar's one write verb is outside these layers by construction: it never touc
 ## Development
 
 ```sh
-npm test        # 341 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 351 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 341 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 351 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

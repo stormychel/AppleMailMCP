@@ -92,7 +92,11 @@ export function createFixtureIndex(dir?: string): Fixture {
     INSERT INTO mailboxes (ROWID, url, total_count, unread_count) VALUES
       (1, 'imap://AAA-111/INBOX', 2, 1),
       (2, 'imap://AAA-111/Sent%20Messages', 0, 0),
-      (3, 'local://BBB-222/Outbox', 0, 0);
+      (3, 'local://BBB-222/Outbox', 0, 0),
+      -- A second account with a mailbox of its own, so a cross-account move
+      -- (#66) has somewhere to go that is not On My Mac.
+      -- ROWID 6: review.test.ts adds its own 4 and 5.
+      (6, 'imap://CCC-333/Archive', 0, 0);
     INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size) VALUES
       (10, 1, 1, 1700000000, 1700000100, 1, 0, 1, 0, 99, 1234),
       (11, 3, 2, 1700001000, 1700001100, 1, 1, 0, 0, 100, 200),

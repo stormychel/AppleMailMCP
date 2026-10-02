@@ -281,12 +281,24 @@ describe("writes when Mail is not running (#24)", () => {
 
 describe("moveMessage", () => {
   const SENT = "imap://AAA-111/Sent%20Messages";
+  const OTHER_IMAP = "imap://CCC-333/Archive";
+  const ON_MY_MAC = "local://BBB-222/Outbox";
 
-  it("resolves both ends and passes the destination by name, same account, as argv", () => {
+  it("resolves both ends and passes the destination account and name as argv", () => {
     const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds: 7 }));
     assert.equal(result.from, "imap://AAA-111/INBOX");
     assert.equal(result.to, SENT);
-    assert.deepEqual(result.arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "Sent Messages", "7"]);
+    assert.equal(result.crossAccount, false);
+    assert.equal(result.sourceRemains, null);
+    assert.deepEqual(result.arguments, [
+      "AAA-111",
+      "INBOX",
+      "10",
+      "alerts-10@apple.com",
+      "AAA-111",
+      "Sent Messages",
+      "7",
+    ]);
   });
 
   it("refuses the mailbox the message is already in", () => {
@@ -296,11 +308,20 @@ describe("moveMessage", () => {
     );
   });
 
-  it("refuses another account, On My Mac included", () => {
-    assert.throws(
-      () => withIndex((index) => moveMessage(index, 10, "local://BBB-222/Outbox", { dryRun: true })),
-      /Moving between accounts is not supported/,
-    );
+  it("refuses another account, On My Mac included, unless it is asked for (#66)", () => {
+    for (const url of [OTHER_IMAP, ON_MY_MAC]) {
+      assert.throws(
+        () => withIndex((index) => moveMessage(index, 10, url, { dryRun: true })),
+        /Moving between accounts is refused unless it is asked for.*allowCrossAccount/s,
+        url,
+      );
+      // And the refusal is what allowCrossAccount: false means, not merely its default.
+      assert.throws(
+        () => withIndex((index) => moveMessage(index, 10, url, { dryRun: true, allowCrossAccount: false })),
+        /refused unless it is asked for/,
+        url,
+      );
+    }
   });
 
   it("takes only a url exactly as list_mailboxes gives it", () => {
@@ -318,23 +339,36 @@ describe("moveMessage", () => {
   });
 
   it("returns the message's new id, since the old one stops working", () => {
-    const s = stub("move", { stdout: "12345" });
+    const s = stub("move", { stdout: "12345\u001fgone" });
     const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true }));
     assert.equal(result.newId, 12345);
+    assert.equal(result.sourceRemains, false);
     assert.match(result.note, /id is now 12345; 10 no longer refers to it\. Move 12345 back to undo/);
-    assert.equal(s.args()[4], "Sent Messages");
+    assert.equal(s.args()[5], "Sent Messages");
   });
 
   it("reports a move whose copy has not arrived yet without claiming a new id", () => {
-    const s = stub("move-slow", { stdout: "moved" });
+    const s = stub("move-slow", { stdout: "moved\u001fgone" });
     const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true, settleSeconds: 3 }));
     assert.equal(result.newId, null);
     assert.match(result.note, /not appeared in the destination after 3s.*rather than moving it again/);
   });
 
   it("fails on any other answer instead of guessing whether it moved", () => {
-    for (const stdout of ["", "12a", "moved twice"]) {
-      const s = stub(`move-odd-${stdout.length}`, { stdout });
+    // Including a known move with an unknown second field: the shape is the
+    // contract, so a half-understood answer is not read as a clean move.
+    for (const stdout of [
+      "",
+      "12a",
+      "moved twice",
+      "12345",
+      "12345\u001f",
+      "12345\u001fvanished",
+      // A third field is a script this code does not know, however well the
+      // first two read.
+      "12345\u001fgone\u001fextra",
+    ]) {
+      const s = stub(`move-odd-${stdout.length}-${stdout.replace(/\W/g, "")}`, { stdout });
       assert.throws(
         () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true })),
         /unexpected answer.*unknown whether message 10 moved/,
@@ -356,11 +390,11 @@ describe("moveMessage", () => {
   it("waits at least one second, however small the settle time asked for", () => {
     for (const settleSeconds of [0, -5, 0.4]) {
       const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds }));
-      assert.equal(result.arguments?.[5], "1", `settleSeconds ${settleSeconds}`);
+      assert.equal(result.arguments?.[6], "1", `settleSeconds ${settleSeconds}`);
     }
     for (const settleSeconds of [Number.NaN, Number.POSITIVE_INFINITY]) {
       const result = withIndex((index) => moveMessage(index, 10, SENT, { dryRun: true, settleSeconds }));
-      assert.equal(result.arguments?.[5], "20", `settleSeconds ${settleSeconds}`);
+      assert.equal(result.arguments?.[6], "20", `settleSeconds ${settleSeconds}`);
     }
   });
 
@@ -369,7 +403,7 @@ describe("moveMessage", () => {
     // own structure is pinned: an error from the move must be labelled, and
     // an error while waiting must still report the move as done.
     assert.match(MOVE_SCRIPT, /on error moveError\s+error "Move outcome unknown: "/);
-    assert.match(MOVE_SCRIPT, /on error\s+-- The move call returned[^\n]*\n\s+return "moved"/);
+    assert.match(MOVE_SCRIPT, /on error\s+-- The move call returned[^\n]*\n\s+set newId to "moved"/);
     // And every check that must fail plainly sits before the first try, so a
     // mismatch or a missing mailbox can never be reported as a move.
     const firstTry = MOVE_SCRIPT.indexOf("\n    try\n");
@@ -386,5 +420,125 @@ describe("moveMessage", () => {
       () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true })),
       /index may have been rebuilt.*Nothing was changed/,
     );
+  });
+
+  it("reports a move whose source copy is still there, rather than a clean move", () => {
+    const s = stub("move-remains", { stdout: "12345\u001fremains" });
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.newId, 12345);
+    assert.equal(result.sourceRemains, true);
+    assert.match(result.note, /still in imap:\/\/AAA-111\/INBOX as well.*a move should not leave behind/);
+    // A move that left a copy behind is not something to undo by moving back.
+    assert.doesNotMatch(result.note, /back to undo/);
+  });
+
+  it("says so when the source could not be checked, instead of calling it gone", () => {
+    const s = stub("move-unknown-source", { stdout: "12345\u001funknown" });
+    const result = withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.sourceRemains, null);
+    assert.match(result.note, /could not be confirmed; check it in Mail/);
+  });
+});
+
+describe("moveMessage across accounts (#66)", () => {
+  const OTHER_IMAP = "imap://CCC-333/Archive";
+  const ON_MY_MAC = "local://BBB-222/Outbox";
+
+  it("addresses the destination in its own account once allowed", () => {
+    const result = withIndex((index) =>
+      moveMessage(index, 10, OTHER_IMAP, { dryRun: true, allowCrossAccount: true, settleSeconds: 7 }),
+    );
+    assert.equal(result.crossAccount, true);
+    assert.deepEqual(result.arguments, [
+      "AAA-111",
+      "INBOX",
+      "10",
+      "alerts-10@apple.com",
+      "CCC-333",
+      "Archive",
+      "7",
+    ]);
+    assert.match(result.note, /cross-account move: a copy to the other server, then a delete here/);
+  });
+
+  it("passes an empty account id for On My Mac, which belongs to none", () => {
+    const result = withIndex((index) =>
+      moveMessage(index, 10, ON_MY_MAC, { dryRun: true, allowCrossAccount: true }),
+    );
+    assert.equal(result.crossAccount, true);
+    assert.deepEqual(result.arguments?.slice(4, 6), ["", "Outbox"]);
+  });
+
+  it("waits a minute by default, not the within-account 20 seconds", () => {
+    const within = withIndex((index) => moveMessage(index, 10, "imap://AAA-111/Sent%20Messages", { dryRun: true }));
+    assert.equal(within.arguments?.[6], "20");
+    const across = withIndex((index) =>
+      moveMessage(index, 10, OTHER_IMAP, { dryRun: true, allowCrossAccount: true }),
+    );
+    assert.equal(across.arguments?.[6], "60");
+    // An explicit settle time still wins over either default.
+    const asked = withIndex((index) =>
+      moveMessage(index, 10, OTHER_IMAP, { dryRun: true, allowCrossAccount: true, settleSeconds: 5 }),
+    );
+    assert.equal(asked.arguments?.[6], "5");
+  });
+
+  it("names the leftover copy as Mail's failed delete, and says nothing here can clear it", () => {
+    const s = stub("move-cross-remains", { stdout: "777\u001fremains" });
+    const result = withIndex((index) =>
+      moveMessage(index, 10, OTHER_IMAP, {
+        allowCrossAccount: true,
+        osascriptPath: s.path,
+        isMailRunning: () => true,
+      }),
+    );
+    assert.equal(result.sourceRemains, true);
+    assert.match(result.note, /copies to the other account and then deletes here, and the delete did not take/);
+    assert.match(result.note, /no delete verb/);
+  });
+
+  it("does not offer moving back as an undo, since that is another cross-account move", () => {
+    const s = stub("move-cross-clean", { stdout: "777\u001fgone" });
+    const result = withIndex((index) =>
+      moveMessage(index, 10, OTHER_IMAP, {
+        allowCrossAccount: true,
+        osascriptPath: s.path,
+        isMailRunning: () => true,
+      }),
+    );
+    assert.equal(result.sourceRemains, false);
+    assert.match(result.note, /Moving 777 back is itself another cross-account move/);
+  });
+
+  it("still refuses a mailbox that is not in the index, flag or no flag", () => {
+    assert.throws(
+      () => withIndex((index) => moveMessage(index, 10, "imap://CCC-333/Nope", { dryRun: true, allowCrossAccount: true })),
+      /No mailbox with url/,
+    );
+  });
+
+  it("is refused through the MCP tool unless the call asks for it", async () => {
+    const s = stub("move-mcp-cross", { stdout: "777\u001fgone" });
+    const server = createMailServer(open, { enableWrite: true, osascriptPath: s.path, isMailRunning: () => true });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mailwrite-tests", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      const call = (args: Record<string, unknown>) =>
+        client.callTool({ name: "move_to_mailbox", arguments: { id: 10, mailbox: OTHER_IMAP, ...args } }) as Promise<{
+          isError?: boolean;
+          content: { text: string }[];
+        }>;
+      const refused = await call({});
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /refused unless it is asked for/);
+      const allowed = await call({ allowCrossAccount: true });
+      assert.notEqual(allowed.isError, true);
+      const result = JSON.parse(allowed.content[0].text);
+      assert.equal(result.crossAccount, true);
+      assert.equal(result.newId, 777);
+    } finally {
+      await client.close();
+    }
   });
 });
