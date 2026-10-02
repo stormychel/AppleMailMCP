@@ -142,13 +142,13 @@ describe("search", () => {
 describe("list commands", () => {
   it("lists mailboxes and parses account UUIDs out of mailboxes.url", () => {
     const boxes = listMailboxes(index);
-    assert.equal(boxes.length, 3);
+    assert.equal(boxes.length, 4);
     assert.equal(boxes[0].scheme, "imap");
     assert.equal(boxes[0].accountId, "AAA-111");
     const accounts = listAccounts(index);
     assert.deepEqual(
       accounts.map((a) => `${a.scheme}:${a.id}:${a.mailboxCount}`).sort(),
-      ["imap:AAA-111:2", "local:BBB-222:1"],
+      ["imap:AAA-111:2", "imap:CCC-333:1", "local:BBB-222:1"],
     );
   });
 });

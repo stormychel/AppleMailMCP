@@ -24,7 +24,8 @@ const USAGE = `Usage:
   applemail unflag --id <n> [--dry-run]    (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-read --id <n> [--dry-run]   (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-unread --id <n> [--dry-run] (needs APPLEMAIL_ENABLE_WRITE=1)
-  applemail move --id <n> --dest <mailbox url> [--dry-run]  (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail move --id <n> --dest <mailbox url> [--cross-account] [--dry-run]
+                                           (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -139,7 +140,12 @@ async function main(): Promise<void> {
       if (!flags.dest) {
         fail("--dest is required for move: a mailbox url exactly as list-mailboxes prints it");
       }
-      printJson(moveMessage(session.index, flags.id, flags.dest, { dryRun: flags.dryRun === true }));
+      printJson(
+        moveMessage(session.index, flags.id, flags.dest, {
+          dryRun: flags.dryRun === true,
+          allowCrossAccount: flags.crossAccount === true,
+        }),
+      );
       return;
     }
     if (command === "list-mailboxes") {
@@ -175,6 +181,7 @@ type Flags = {
   maxBody?: number;
   dryRun?: boolean;
   dest?: string;
+  crossAccount?: boolean;
 };
 
 function parseFlags(argv: string[]): Flags {
@@ -266,6 +273,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--dest":
         flags.dest = next();
+        break;
+      case "--cross-account":
+        flags.crossAccount = true;
         break;
       default:
         fail(`unknown option: ${arg}`);

@@ -241,14 +241,20 @@ export function createMailServer(
       {
         title: "Move to Mailbox",
         description:
-          "Moves one message to another mailbox of the same account through Mail.app, after the same " +
-          "Message-ID check as flag_message. Mail files a moved message as a new one, so the id you pass stops " +
-          "working: the result's newId is the message's id from now on, and moving newId back undoes it. " +
-          "newId is null when the move happened but the message had not appeared in the destination yet — " +
-          "search for it then, do not move it again. Moves between accounts are refused.",
+          "Moves one message to another mailbox through Mail.app, after the same Message-ID check as " +
+          "flag_message. Mail files a moved message as a new one, so the id you pass stops working: the " +
+          "result's newId is the message's id from now on, and moving newId back undoes it. newId is null when " +
+          "the move happened but the message had not appeared in the destination yet — search for it then, do " +
+          "not move it again. A destination in another account needs allowCrossAccount, because Mail does that " +
+          "as a copy and a delete across two servers; sourceRemains then says whether the original is still " +
+          "there, which only the user can clear up as there is no delete verb here.",
         inputSchema: {
           id: z.number().int().positive().describe("messages.ROWID from search_mail"),
           mailbox: z.string().describe("Destination mailbox url, exactly as list_mailboxes returns it"),
+          allowCrossAccount: z
+            .boolean()
+            .optional()
+            .describe("Permit a destination in another account, which Mail does as a copy then a delete"),
           dryRun: z.boolean().optional().describe("Resolve both ends from the index without contacting Mail.app"),
         },
         annotations: MOVES,
@@ -257,6 +263,7 @@ export function createMailServer(
         withSession((session) =>
           moveMessage(session.index, args.id, args.mailbox, {
             dryRun: args.dryRun === true,
+            allowCrossAccount: args.allowCrossAccount === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
           }),

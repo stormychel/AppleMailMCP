@@ -249,12 +249,27 @@ export type MoveResult = {
    * message had not appeared in the destination yet.
    */
   newId: number | null;
+  /** Whether the destination belongs to a different account than the source. */
+  crossAccount: boolean;
+  /**
+   * Whether the message is still in the source mailbox afterwards — a
+   * cross-account move that copied but failed to delete leaves it in both.
+   * null when the move was not run, or when Mail could not be asked.
+   */
+  sourceRemains: boolean | null;
   note: string;
   arguments?: string[];
 };
 
 /** How long to wait for a moved message to appear in its destination. Four seconds on the development store. */
 export const MOVE_SETTLE_SECONDS = 20;
+
+/**
+ * The same wait for a cross-account move, which is a copy to another server
+ * and not a re-filing within one: the message is uploaded before it can appear
+ * in the destination, so the within-account figure is optimistic.
+ */
+export const CROSS_ACCOUNT_SETTLE_SECONDS = 60;
 
 /**
  * Moves one message to another mailbox of the same account, through Mail.app.
@@ -266,15 +281,16 @@ export const MOVE_SETTLE_SECONDS = 20;
  * the id the caller had is dead after the move.
  *
  * The destination is the exact `url` list_mailboxes returns, so a mailbox is
- * never picked by a partial name. Moves across accounts are refused: Mail does
- * those as a copy and a delete between two servers, which is a different
- * operation with its own ways to fail half-way.
+ * never picked by a partial name. Moves across accounts need `allowCrossAccount`
+ * (#66): Mail does those as a copy and a delete between two servers, which can
+ * fail half-way and leave the message in both, so it is not something to do by
+ * merely naming a mailbox that happens to be elsewhere.
  */
 export function moveMessage(
   index: ReadOnlyIndex,
   id: number,
   destinationUrl: string,
-  options: WriteOptions & { settleSeconds?: number } = {},
+  options: WriteOptions & { settleSeconds?: number; allowCrossAccount?: boolean } = {},
 ): MoveResult {
   const target = resolveWriteTarget(index, id);
   const from = index.get<{ url: string }>(
@@ -287,21 +303,32 @@ export function moveMessage(
   }
   // Only the account and mailbox are needed; the id is a placeholder.
   const to = mailMessageRef(destination.url, 1);
-  if (to.accountId !== target.ref.accountId) {
+  const crossAccount = to.accountId !== target.ref.accountId;
+  if (crossAccount && options.allowCrossAccount !== true) {
     throw new Error(
-      "Moving between accounts is not supported: Mail does it as a copy and a delete across servers. " +
-        "Pick a mailbox in the message's own account.",
+      "Moving between accounts is refused unless it is asked for: Mail does it as a copy and a delete across " +
+        "servers, which can fail half-way and leave the message in both. Pass allowCrossAccount (CLI: " +
+        "--cross-account) to do it anyway, or pick a mailbox in the message's own account.",
     );
   }
-  if (to.mailbox === target.ref.mailbox) {
+  // Account as well as name: two accounts can both have an "Archive", and
+  // within one account the url and the resolved name agree.
+  if (!crossAccount && to.mailbox === target.ref.mailbox) {
     throw new Error(`Message ${id} is already in ${destination.url}.`);
   }
 
   // At least one second: at zero the script would not look even once, and
   // report every move as having no known new id.
-  const asked = options.settleSeconds ?? MOVE_SETTLE_SECONDS;
-  const settle = Number.isFinite(asked) ? Math.max(1, Math.floor(asked)) : MOVE_SETTLE_SECONDS;
-  const args = [...refArgs(target.ref), target.messageIdHeader, to.mailbox, String(settle)];
+  const fallback = crossAccount ? CROSS_ACCOUNT_SETTLE_SECONDS : MOVE_SETTLE_SECONDS;
+  const asked = options.settleSeconds ?? fallback;
+  const settle = Number.isFinite(asked) ? Math.max(1, Math.floor(asked)) : fallback;
+  const args = [
+    ...refArgs(target.ref),
+    target.messageIdHeader,
+    to.accountId ?? "",
+    to.mailbox,
+    String(settle),
+  ];
   if (options.dryRun) {
     return {
       id,
@@ -309,69 +336,119 @@ export function moveMessage(
       from,
       to: destination.url,
       newId: null,
-      note: "Dry run — nothing was moved, and Mail.app was not contacted: the Message-ID is only checked on a real run.",
+      crossAccount,
+      sourceRemains: null,
+      note:
+        "Dry run — nothing was moved, and Mail.app was not contacted: the Message-ID is only checked on a real run." +
+        (crossAccount ? " This is a cross-account move: a copy to the other server, then a delete here." : ""),
       arguments: args,
     };
   }
   const out = runMailScript(MOVE_SCRIPT, args, { ...options, explain: explainWriteFailure });
-  // The script prints the new id, or "moved" when the move happened but the
-  // copy had not shown up within the settle time. Anything else means the
-  // answer cannot be trusted either way.
+  // Two fields: the new id — or "moved" when the move happened but the copy
+  // had not shown up within the settle time — and what the source mailbox
+  // holds afterwards. Anything else means the answer cannot be trusted either
+  // way, so no shape is guessed at.
   const answer = (out ?? "").trim();
-  if (answer === "moved") {
-    return {
-      id,
-      dryRun: false,
-      from,
-      to: destination.url,
-      newId: null,
-      note:
-        `Moved, but it had not appeared in the destination after ${settle}s, so its new id is not known yet. ` +
-        "Search for it rather than moving it again.",
-    };
-  }
-  if (!/^\d+$/.test(answer)) {
+  const [moved = "", source = ""] = answer.split("\u001f");
+  const known = moved === "moved" || /^\d+$/.test(moved);
+  if (!known || !["gone", "remains", "unknown"].includes(source)) {
     throw new Error(
       `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so it is unknown whether message ${id} moved. ` +
         "Check the message in Mail before retrying.",
     );
   }
+  const newId = moved === "moved" ? null : Number(moved);
   return {
     id,
     dryRun: false,
     from,
     to: destination.url,
-    newId: Number(answer),
-    note: `Moved. Its id is now ${answer}; ${id} no longer refers to it. Move ${answer} back to undo.`,
+    newId,
+    crossAccount,
+    sourceRemains: source === "unknown" ? null : source === "remains",
+    note: moveNote({ id, newId, source, settle, from, crossAccount }),
   };
 }
 
 /**
- * argv: the locate triple, expected Message-ID, destination mailbox (in the
- * same account), seconds to wait for it to arrive. Copies already in the
- * destination with the same Message-ID are noted first, so the one returned is
- * the copy this move made.
+ * What the caller is told after a real move. Each clause answers a question
+ * the next call depends on: which id to use now, whether to go looking rather
+ * than retrying, and whether a copy was left behind that only the user can
+ * clear up — there is no delete verb here to do it with.
+ */
+function moveNote(outcome: {
+  id: number;
+  newId: number | null;
+  source: string;
+  settle: number;
+  from: string;
+  crossAccount: boolean;
+}): string {
+  const { id, newId, source, settle, from, crossAccount } = outcome;
+  const parts: string[] = [];
+  if (newId === null) {
+    parts.push(
+      `Moved, but it had not appeared in the destination after ${settle}s, so its new id is not known yet. ` +
+        "Search for it rather than moving it again.",
+    );
+  } else {
+    parts.push(`Moved. Its id is now ${newId}; ${id} no longer refers to it.`);
+  }
+  if (source === "remains") {
+    parts.push(
+      `The message is still in ${from} as well` +
+        (crossAccount
+          ? ": Mail copies to the other account and then deletes here, and the delete did not take. " +
+            "Delete the copy in Mail — this server has no delete verb."
+          : ", which a move should not leave behind. Check it in Mail before acting on either copy."),
+    );
+  } else if (source === "unknown") {
+    parts.push(`Whether anything is left in ${from} could not be confirmed; check it in Mail.`);
+  } else if (newId !== null && !crossAccount) {
+    parts.push(`Move ${newId} back to undo.`);
+  } else if (newId !== null) {
+    parts.push(`Gone from ${from}. Moving ${newId} back is itself another cross-account move.`);
+  }
+  return parts.join(" ");
+}
+
+/**
+ * argv: the locate triple, expected Message-ID, destination account id ("" for
+ * an On My Mac mailbox, which belongs to no account), destination mailbox,
+ * seconds to wait for it to arrive. The destination account is its own
+ * argument rather than the source's, which is what lets the destination be in
+ * another account (#66). Copies already in the destination with the same
+ * Message-ID are noted first, so the one returned is the copy this move made.
+ *
+ * Returns two fields: the new id or "moved", and what the source mailbox holds
+ * afterwards. The source is checked by id, which is unambiguous: a message
+ * Mail re-filed is gone from there under any id, while a cross-account copy
+ * whose delete failed is still sitting there under the one it always had.
  */
 const MOVE_SCRIPT = `
 on run argv
   set accountId to item 1 of argv
-  set theMessage to locateMessage(accountId, item 2 of argv, (item 3 of argv) as integer)
+  set mailboxName to item 2 of argv
+  set messageId to (item 3 of argv) as integer
+  set theMessage to locateMessage(accountId, mailboxName, messageId)
   set expectedHeader to item 4 of argv
-  set destinationName to item 5 of argv
-  set settleSeconds to (item 6 of argv) as integer
+  set destinationAccountId to item 5 of argv
+  set destinationName to item 6 of argv
+  set settleSeconds to (item 7 of argv) as integer
   my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
   end tell
   considering case
-    if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
+    if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & messageId
   end considering
   my requireMail()
   tell application "Mail"
-    if accountId is "" then
+    if destinationAccountId is "" then
       set destinationMailbox to mailbox destinationName
     else
-      set destinationMailbox to mailbox destinationName of account id accountId
+      set destinationMailbox to mailbox destinationName of account id destinationAccountId
     end if
     set existingIds to id of (messages of destinationMailbox whose message id is expectedHeader)
     -- Past this point the message may already have moved, so no error may
@@ -383,9 +460,10 @@ on run argv
       error "Move outcome unknown: " & moveError
     end try
   end tell
+  set newId to "moved"
   -- The wait runs outside the tell, so each poll re-checks that Mail is still
-  -- running: a 20-second loop is long enough for Mail to quit inside it, and
-  -- an unguarded query would then relaunch it.
+  -- running: the loop is long enough for Mail to quit inside it, and an
+  -- unguarded query would then relaunch it.
   try
     set waited to 0
     repeat while waited < settleSeconds * 2
@@ -394,18 +472,42 @@ on run argv
         set candidates to (messages of destinationMailbox whose message id is expectedHeader)
         repeat with candidate in candidates
           set candidateId to id of candidate
-          if existingIds does not contain candidateId then return candidateId as text
+          if existingIds does not contain candidateId then
+            set newId to candidateId as text
+            exit repeat
+          end if
         end repeat
       end tell
+      if newId is not "moved" then exit repeat
       delay 0.5
       set waited to waited + 1
     end repeat
   on error
     -- The move call returned, so the message went; only its new id is unknown.
-    return "moved"
+    set newId to "moved"
   end try
-  return "moved"
+  return newId & (character id 31) & my sourceState(accountId, mailboxName, messageId)
 end run
+
+-- Never raises: the move has already happened by the time this runs, so a
+-- failure here may only downgrade the report to "unknown", not turn a
+-- completed move into an error.
+on sourceState(accountId, mailboxName, messageId)
+  try
+    my requireMail()
+    tell application "Mail"
+      if accountId is "" then
+        set theMailbox to mailbox mailboxName
+      else
+        set theMailbox to mailbox mailboxName of account id accountId
+      end if
+      if (count of (messages of theMailbox whose id is messageId)) is 0 then return "gone"
+    end tell
+    return "remains"
+  on error
+    return "unknown"
+  end try
+end sourceState
 ${LOCATE_MESSAGE_HANDLER}`;
 
 export { MOVE_SCRIPT };
