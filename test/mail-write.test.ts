@@ -357,7 +357,17 @@ describe("moveMessage", () => {
   it("fails on any other answer instead of guessing whether it moved", () => {
     // Including a known move with an unknown second field: the shape is the
     // contract, so a half-understood answer is not read as a clean move.
-    for (const stdout of ["", "12a", "moved twice", "12345", "12345\u001f", "12345\u001fvanished"]) {
+    for (const stdout of [
+      "",
+      "12a",
+      "moved twice",
+      "12345",
+      "12345\u001f",
+      "12345\u001fvanished",
+      // A third field is a script this code does not know, however well the
+      // first two read.
+      "12345\u001fgone\u001fextra",
+    ]) {
       const s = stub(`move-odd-${stdout.length}-${stdout.replace(/\W/g, "")}`, { stdout });
       assert.throws(
         () => withIndex((index) => moveMessage(index, 10, SENT, { osascriptPath: s.path, isMailRunning: () => true })),

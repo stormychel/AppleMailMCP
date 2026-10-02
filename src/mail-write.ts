@@ -350,9 +350,13 @@ export function moveMessage(
   // holds afterwards. Anything else means the answer cannot be trusted either
   // way, so no shape is guessed at.
   const answer = (out ?? "").trim();
-  const [moved = "", source = ""] = answer.split("\u001f");
+  const fields = answer.split("\u001f");
+  const [moved = "", source = ""] = fields;
   const known = moved === "moved" || /^\d+$/.test(moved);
-  if (!known || !["gone", "remains", "unknown"].includes(source)) {
+  // The field count is part of the shape, as it is for setStatus: a third
+  // field is an answer from a script this code does not know, and reading the
+  // first two out of it would report a move it never confirmed.
+  if (fields.length !== 2 || !known || !["gone", "remains", "unknown"].includes(source)) {
     throw new Error(
       `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so it is unknown whether message ${id} moved. ` +
         "Check the message in Mail before retrying.",
