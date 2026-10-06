@@ -450,6 +450,43 @@ For development, point a project-scoped registration at the working tree instead
 
 **Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
 
+### Claude Desktop
+
+These are stdio servers, so **there is no URL to give it**. Settings → Connectors → *Add custom connector* asks for an HTTPS address and is for remote servers only; it is the wrong door. Local servers are registered in Desktop's config file instead: Settings → Developer → *Edit Config*, which opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add `mcpServers` as a top-level key beside the existing `preferences`:
+
+```json
+"mcpServers": {
+  "applemail": {
+    "command": "/opt/homebrew/bin/node",
+    "args": ["/Users/<you>/.local/share/applemail/current/src/server.ts"],
+    "env": {}
+  },
+  "applecalendar": {
+    "command": "/opt/homebrew/bin/node",
+    "args": ["/Users/<you>/.local/share/applemail/current/src/calendar-server.ts"],
+    "env": { "APPLECAL_ENABLE_WRITE": "1" }
+  },
+  "applemessages": {
+    "command": "/opt/homebrew/bin/node",
+    "args": ["/Users/<you>/.local/share/applemail/current/src/messages-server.ts"],
+    "env": {}
+  },
+  "applereminders": {
+    "command": "/opt/homebrew/bin/node",
+    "args": ["/Users/<you>/.local/share/applemail/current/src/reminders-server.ts"],
+    "env": { "APPLEREM_ENABLE_WRITE": "1" }
+  }
+}
+```
+
+Then quit Desktop fully (Cmd+Q) and reopen it; the servers appear under Connectors as type *Desktop*. Three things differ from the Claude Code registration:
+
+- **Absolute paths throughout.** A GUI app does not inherit the shell's `PATH`, so a bare `node` is not found, and `~` is not expanded in `args`.
+- **Full Disk Access goes to `node`, not to Claude Desktop.** This is the one case where the rule below is reversed. Desktop starts each server through its own `Contents/Helpers/disclaimer` wrapper, which gives up the app's TCC responsibility for the child, so the grant Claude holds is not inherited and `node` is judged on its own. Switch on `node` in System Settings → Privacy & Security → Full Disk Access (it is listed by its real path, `/opt/homebrew/Cellar/node/<version>/bin/node`, so a Homebrew upgrade of node needs the grant again). Until then every call fails with `EPERM` however Claude itself is set.
+- **The write switches are per client.** The `env` above is this client's own; setting `APPLEMAIL_ENABLE_WRITE=1` for Claude Code does nothing here, and the reverse. Mail stays read-only in Desktop until it is added to the `applemail` entry.
+
+Like Claude Code, Desktop should point at the deployed copy, not the working tree.
+
 ### Tools
 
 Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_read` and `move_to_mailbox`. No send, reply or draft verb exists yet.
