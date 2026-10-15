@@ -263,7 +263,7 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
     LEFT JOIN addresses sender_addr ON sender_addr.ROWID = m.sender
     JOIN mailboxes mb ON mb.ROWID = m.mailbox
     ${whereSql}
-    ORDER BY ${query.afterId === undefined ? "m.date_received DESC" : "m.ROWID ASC"}
+    ORDER BY ${query.afterId === undefined ? "m.date_received DESC, m.ROWID DESC" : "m.ROWID ASC"}
     LIMIT ?
   `;
 

@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { BODY_SCAN_MAX_BYTES, searchBodies, searchMail, type BodySearchQuery, type BodySearchResult } from "../src/body-search.ts";
+import { BODY_SCAN_MAX_BYTES, fold, searchBodies, searchMail, type BodySearchQuery, type BodySearchResult } from "../src/body-search.ts";
 import { buildEmlx, resolveBodyFile } from "../src/emlx.ts";
 import { NOT_FOUND_LOCALLY } from "../src/format.ts";
 import { createMailServer } from "../src/server.ts";
@@ -56,6 +56,19 @@ async function withGhostBody<T>(contents: Buffer, fn: () => Promise<T>): Promise
     unlinkSync(ghostPath);
   }
 }
+
+describe("body search: matching", () => {
+  it("finds a phrase across a hard line wrap, tab or non-breaking space", () => {
+    assert.ok(fold("your tracking\r\nnumber is 123").includes(fold("Tracking number")));
+    assert.ok(fold("tracking\t\u00a0 number").includes(fold("tracking number")));
+  });
+
+  it("lowercases before normalising, so the result is NFC", () => {
+    const folded = fold("\u0130stanbul");
+    assert.equal(folded, folded.normalize("NFC"));
+    assert.equal(fold("Cafe\u0301"), fold("caf\u00e9"));
+  });
+});
 
 describe("body search: decoded text", () => {
   it("matches a plain-text body, case-insensitively", async () => {

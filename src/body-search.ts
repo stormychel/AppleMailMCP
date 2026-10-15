@@ -251,12 +251,16 @@ async function examine(row: RawRow, store: MailStore | null, needle: string): Pr
 }
 
 /**
- * Case-folded and NFC-normalised on both sides: "café" typed composed must
- * find a body that decoded to the decomposed form, the same trap the mailbox
- * filter fell into with "Envoyés".
+ * Case-folded, NFC-normalised and whitespace-collapsed on both sides: "café"
+ * typed composed must find a body that decoded to the decomposed form, the
+ * same trap the mailbox filter fell into with "Envoyés"; and plain-text mail
+ * is hard-wrapped at ~76 columns, so "tracking number" must still find
+ * "tracking\nnumber" rather than reporting an exhausted, confident miss.
+ * Lowercased before normalising, since lowercasing can itself produce a
+ * decomposed sequence ("İ" becomes "i" + U+0307).
  */
-function fold(text: string): string {
-  return text.normalize("NFC").toLowerCase();
+export function fold(text: string): string {
+  return text.toLowerCase().normalize("NFC").replace(/\s+/g, " ");
 }
 
 function bodyNote(
