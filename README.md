@@ -167,14 +167,14 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 
 #### Benchmark: index vs AppleScript `whose`
 
-`node scripts/bench.ts --mailbox <url> --from <s> --subject <s> [--after <date>] [--runs n]` runs one query both ways: through a fresh snapshot of the envelope index, exactly as every tool call does, and through Mail.app as `messages of <mailbox> whose sender contains … and subject contains … and date received > …`. Both are read-only; Mail has to be running already. Measured on this Mac (macOS 26.6, Mail running and idle) on 2026-10-15:
+`node scripts/bench.ts --mailbox <url> --from <s> --subject <s> [--after <date>] [--runs n]` runs one query both ways: through a fresh snapshot of the envelope index, exactly as every tool call does, and through Mail.app as `messages of <mailbox> whose sender contains … and subject contains … and deleted status is false and date received ≥ …`. Both sides count the one mailbox and exclude deleted messages, and the match counts are printed side by side so a non-comparable query shows itself. Both are read-only, and the script refuses to run unless Mail is already open — the AppleScript carries the same not-running guard as every Mail script, so it cannot relaunch Mail either. Measured on this Mac (macOS 26.6) on 2026-10-15, three runs each:
 
 | Mailbox (size) | Query | Matches (index / Mail) | Index: snapshot + query | AppleScript `whose` |
 |---|---|---|---|---|
-| Work (2,213) | sender `apple.com`, subject `App`, since 2025-01-01 | 84 / 84 | 45–47 ms | 18.1 s, 19.6 s, 74.1 s on the first three runs; 2.8 s median once warm |
-| Sent Messages (5,699) | sender `michel`, subject `invoice` | 6 / 6 | 44 ms | 0.37 s median |
+| Work (2,213) | sender `apple.com`, subject `App`, since 2025-01-01 | 84 / 84 | 34–47 ms | first session: 18.1 s, 19.6 s, 74.1 s; later sessions: 2.7–4.8 s |
+| Sent Messages (5,699) | sender `michel`, subject `invoice` | 6 / 6 | 40–44 ms | 0.37 s and 1.6 s medians in two sessions |
 
-The index's cost is flat: about 15–25 ms to clone and open the snapshot and 20–30 ms for the query, regardless of the mailbox. AppleScript's depends on the mailbox, the predicate and Mail's own cache — a cold `whose` over a couple of thousand messages took 18–74 s, the same query warm took 2.8 s — and it needs Mail running, an Automation grant, and blocks Mail's event loop while it works. That spread, more than the median, is the reason the read path is SQLite.
+The index stayed within 34–47 ms in every run here, about half of it cloning and opening the snapshot. The AppleScript side ranged from a third of a second to over a minute for comparable work; the slowest runs were the first ones of the day, though the script does not control or verify Mail's cache state. Matching differs at the edges — SQLite `LIKE` folds case for ASCII only, and the index matches a sender's address and name separately where Mail matches its combined sender string — so keep benchmark queries ASCII.
 
 ---
 

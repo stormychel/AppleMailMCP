@@ -17,8 +17,8 @@
 import { parseArgs } from "node:util";
 import { performance } from "node:perf_hooks";
 import { parseDateInput } from "../src/format.ts";
-import { mailMessageRef } from "../src/mail-bridge.ts";
-import { appIsRunning, runOsascript } from "../src/osascript.ts";
+import { mailMessageRef, runMailScript } from "../src/mail-bridge.ts";
+import { appIsRunning } from "../src/osascript.ts";
 import { search } from "../src/search.ts";
 import { openSession } from "../src/session.ts";
 
@@ -42,6 +42,10 @@ if (!appIsRunning("Mail")) {
 }
 
 const runs = Number(values.runs);
+if (!Number.isInteger(runs) || runs < 1 || runs > 100) {
+  process.stderr.write("--runs must be a whole number from 1 to 100\n");
+  process.exit(2);
+}
 const mailbox = values.mailbox;
 const after = values.after ? parseDateInput(values.after) : undefined;
 
@@ -50,7 +54,9 @@ const ref = mailMessageRef(mailbox, 1);
 
 const WHOSE_SCRIPT = `
 on run argv
-  set {accountId, mailboxName, senderPart, subjectPart, afterEpoch} to argv
+  set {accountId, mailboxName, senderPart, subjectPart, hasCutoff, y, mo, d, h, mi, se} to argv
+  if hasCutoff is "1" then set cutoff to my wallClock(y as integer, mo as integer, d as integer, h as integer, mi as integer, se as integer)
+  my requireMail()
   tell application "Mail"
     if accountId is "" then
       set theMailbox to mailbox mailboxName
@@ -58,24 +64,27 @@ on run argv
       set theMailbox to mailbox mailboxName of account id accountId
     end if
     set total to count of messages of theMailbox
-    if afterEpoch is "" then
-      set found to id of (messages of theMailbox whose sender contains senderPart and subject contains subjectPart)
+    if hasCutoff is "1" then
+      set found to id of (messages of theMailbox whose sender contains senderPart and subject contains subjectPart and deleted status is false and date received ≥ cutoff)
     else
-      set found to id of (messages of theMailbox whose sender contains senderPart and subject contains subjectPart and date received > (my epochToDate(afterEpoch as integer)))
+      set found to id of (messages of theMailbox whose sender contains senderPart and subject contains subjectPart and deleted status is false)
     end if
   end tell
   return (total as text) & " " & ((count of found) as text)
 end run
 
-on epochToDate(epoch)
-  -- AppleScript dates are local wall-clock; anchor on the Unix epoch in UTC.
-  set base to current date
-  set year of base to 1970
-  set month of base to January
-  set day of base to 1
-  set time of base to 0
-  return base + epoch + (time to GMT)
-end epochToDate
+-- AppleScript dates are local wall-clock, so the cutoff arrives as the local
+-- components Node computed for the epoch; no UTC offset arithmetic here, which
+-- would use today's offset and be an hour out across a DST boundary.
+on wallClock(y, mo, d, h, mi, se)
+  set t to current date
+  set day of t to 1
+  set year of t to y
+  set month of t to mo
+  set day of t to d
+  set time of t to (h * 3600 + mi * 60 + se)
+  return t
+end wallClock
 `;
 
 function time<T>(fn: () => T): { ms: number; value: T } {
@@ -89,6 +98,12 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.len
 const indexOpen: number[] = [];
 const indexQuery: number[] = [];
 let indexCount = 0;
+let indexCapped = false;
+const cutoffArgs = (() => {
+  if (after === undefined) return ["0", "0", "0", "0", "0", "0", "0"];
+  const d = new Date(after * 1000);
+  return ["1", d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()].map(String);
+})();
 for (let i = 0; i < runs; i++) {
   const opened = time(() => openSession());
   try {
@@ -104,7 +119,10 @@ for (let i = 0; i < runs; i++) {
     );
     indexOpen.push(opened.ms);
     indexQuery.push(result.ms);
-    indexCount = result.value.count;
+    // The mailbox filter is a url substring; keep exactly the one mailbox
+    // AppleScript searches, so nested children do not inflate the count.
+    indexCount = result.value.messages.filter((row) => row.mailbox === mailbox).length;
+    indexCapped = result.value.count === 1000;
   } finally {
     opened.value.close();
   }
@@ -114,11 +132,11 @@ const scriptMs: number[] = [];
 let scriptOutput = "";
 for (let i = 0; i < runs; i++) {
   const run = time(() =>
-    runOsascript(
-      WHOSE_SCRIPT,
-      [ref.accountId ?? "", ref.mailbox, values.from, values.subject, after === undefined ? "" : String(after)],
-      { app: "Mail" },
-    ),
+    // Through runMailScript, so the in-script guard refuses rather than
+    // relaunching Mail if it quit since the check above.
+    runMailScript(WHOSE_SCRIPT, [ref.accountId ?? "", ref.mailbox, values.from, values.subject, ...cutoffArgs], {
+      env: {},
+    }),
   );
   scriptMs.push(run.ms);
   scriptOutput = run.value ?? "";
@@ -134,15 +152,16 @@ console.log(
       query: { from: values.from, subject: values.subject, after: values.after ?? null },
       runs,
       index: {
-        matches: indexCount,
+        matches: indexCapped ? `${indexCount} (hit the 1000-row cap; not comparable)` : indexCount,
         snapshotAndOpenMedian: fmt(median(indexOpen)),
         queryMedian: fmt(median(indexQuery)),
         totalMedian: fmt(median(indexOpen.map((ms, i) => ms + indexQuery[i]!))),
       },
       applescriptWhose: { matches: scriptCount, median: fmt(median(scriptMs)), all: scriptMs.map(fmt) },
       note:
-        "Index matches are capped at 1000 and exclude deleted rows; the mailbox filter is a url substring, so " +
-        "nested child mailboxes count too. A count mismatch on a large mailbox is expected for those reasons.",
+        "Both sides exclude deleted messages and count the one mailbox only. Matching still differs at the " +
+        "edges: SQLite LIKE folds case for ASCII only, and the index matches sender address and name separately " +
+        "where Mail matches its combined sender string — keep queries ASCII and compare the counts.",
     },
     null,
     2,
