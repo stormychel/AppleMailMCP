@@ -19,6 +19,7 @@ import { after, describe, it } from "node:test";
 import { isInsideLiveCalendarStore } from "../src/calendar/store.ts";
 import { openIndex } from "../src/db.ts";
 import { isInsideLiveMessagesStore } from "../src/messages/store.ts";
+import { isInsideLiveNotesStore } from "../src/notes/store.ts";
 import { isInsideLiveRemindersStore } from "../src/reminders/store.ts";
 import { isInsideLiveMailStore, sharesInodeWith, sqliteFamily } from "../src/store.ts";
 
@@ -93,6 +94,15 @@ const STORES: StoreCase[] = [
       // the first file it found would miss this one.
       writeFileSync(join(root, "Data-0000-first.sqlite"), "");
       return join(root, "Data-ACCOUNT.sqlite");
+    },
+  },
+  {
+    label: "notes",
+    guard: isInsideLiveNotesStore,
+    build: (home) => {
+      const root = join(home, "Library", "Group Containers", "group.com.apple.notes");
+      mkdirSync(root, { recursive: true });
+      return join(root, "NoteStore.sqlite");
     },
   },
 ];

@@ -41,7 +41,7 @@ describe("deploy.sh smoke check", () => {
 
   it("names every server it ships", () => {
     const block = smokeBlock();
-    for (const label of ["applemail", "applecalendar", "applemessages", "applereminders"]) {
+    for (const label of ["applemail", "applecalendar", "applemessages", "applereminders", "applenotes"]) {
       assert.ok(block.includes(`label: "${label}"`), `${label} missing from the smoke check`);
     }
   });

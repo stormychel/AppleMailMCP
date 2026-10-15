@@ -1,8 +1,8 @@
 # AppleMailMCP
 
-MCP servers giving Claude Code read — and eventually write — access to Apple Mail, Calendar, Messages and Reminders on macOS.
+MCP servers giving Claude Code read — and eventually write — access to Apple Mail, Calendar, Messages, Reminders and Notes on macOS.
 
-Despite the name, this is **one repo holding four servers** — Mail is only the first. Messages (iMessage/SMS) in particular lives here, not in a separate repo.
+Despite the name, this is **one repo holding five servers** — Mail is only the first. Messages (iMessage/SMS) in particular lives here, not in a separate repo.
 
 | Server | MCP name | Server entry | CLI entry | Writes |
 |---|---|---|---|---|
@@ -10,6 +10,7 @@ Despite the name, this is **one repo holding four servers** — Mail is only the
 | Calendar | `applecalendar` | `src/calendar-server.ts` | `src/calendar-cli.ts` | `create_event`, behind `APPLECAL_ENABLE_WRITE=1`; `delete_event`, behind `APPLECAL_ENABLE_DELETE=1` |
 | Messages | `applemessages` | `src/messages-server.ts` | `src/messages-cli.ts` | none — no write path exists, not even gated |
 | Reminders | `applereminders` | `src/reminders-server.ts` | `src/reminders-cli.ts` | `create_reminder`, behind `APPLEREM_ENABLE_WRITE=1` |
+| Notes | `applenotes` | `src/notes-server.ts` | `src/notes-cli.ts` | none — read-only |
 
 Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLite envelope index, body retrieval from `.emlx` on disk, and an MCP server over stdio. That solves the immediate problem (*"did Apple ever reply about X?"*) in milliseconds with no daemon, no Mail.app dependency, and no write risk. Stage 4 adds send/reply/organise via AppleScript, behind a flag that defaults off.
 
@@ -18,6 +19,8 @@ Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLi
 **Messages ships as a third** (`applemessages`) over `chat.db`, read-only with no write path at all. Its own wedge is a decoder: 96% of messages keep their body in an `attributedBody` typedstream blob rather than in a text column, so searching SQL alone reports "not found" for almost the entire archive. See [Messages](#messages).
 
 **Reminders ships as a fourth** (`applereminders`) over remindd's Core Data stores — one SQLite file per account, all read and merged on every call — plus a `create_reminder` through Reminders.app behind a gate that defaults off. See [Reminders](#reminders).
+
+**Notes ships as a fifth** (`applenotes`) over `NoteStore.sqlite`, read-only. Like Messages its wedge is a decoder: note bodies are gzipped protobuf, so SQL alone reaches only titles and a short snippet. See [Notes](#notes).
 
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
@@ -41,7 +44,7 @@ To update, run `scripts/deploy.sh` again and restart Claude (running sessions ke
 
 ## Requirements
 
-- **macOS** with Apple Mail configured (Calendar, Messages and Reminders likewise, for those servers)
+- **macOS** with Apple Mail configured (Calendar, Messages, Reminders and Notes likewise, for those servers)
 - **Node `^24.12.0 || >=25.1.0`** — `node:sqlite`'s `setAuthorizer` landed in 24.10 and `enableDefensive` in 24.12/25.1, and both are load-bearing for the read-only guarantee. Nothing is compiled; TypeScript runs directly on Node's native type stripping.
 - **Full Disk Access** for whatever process spawns the server (see [Claude Code / MCP](#claude-code--mcp)). `chat.db` is TCC-protected even for the user who owns it
 
@@ -406,13 +409,70 @@ Open reminders come back soonest due first, undated last; completed ones most re
 
 **Creating a reminder.** The list is resolved against the read path first, so a name two lists share is refused with both ids, and the script is always handed an id, never a name. A soft-deleted list of the same name does not count. `due` takes `YYYY-MM-DD` for an all-day reminder or a local date-time for a timed one, with the same checks as `create_event`: impossible dates and times the clocks skip or repeat are refused. Values reach AppleScript as `on run argv` arguments, never interpolated into the script. Reminders.app answers with the new reminder's UUID, the same id the read path uses, so the reminder is read back from a fresh snapshot and returned as stored. If remindd has not written it within three seconds, the response says so rather than claiming success it cannot see. Lists in the local-only accounts are not exposed to AppleScript, so only iCloud lists can be written to. Nothing existing is changed: there is no complete, edit or delete.
 
+## Notes
+
+A fifth MCP server, `applenotes`, over Notes' local Core Data store and behind the same snapshot machinery. **Read-only.** notesd owns the store and syncs it through CloudKit, so nothing is ever written to it; a gated write through Notes.app's AppleScript `make new note` is a possible follow-up, not part of this.
+
+### Verified groundwork
+
+Confirmed on macOS 26.6 / Darwin 25.6.0 on 2026-10-15, against an APFS clone of the store. Counts are a snapshot of that day.
+
+| Fact | Value |
+|---|---|
+| Store | `~/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite` (+ `-wal`/`-shm`) — **one file for every account** |
+| Notes | 353 `ICNote` rows: 318 with a body, 35 placeholders (below) |
+| Folders / accounts | 8 / 1 — no smart folders, so that path is untested on real data |
+| Locked | 1 note with `ZISPASSWORDPROTECTED = 1` |
+| Attachments | 210 `ICAttachment`, 1 `ICInlineAttachment`, 173 `ICMedia` |
+
+Everything but the bodies lives in one single-table-inheritance table, `ZICCLOUDSYNCINGOBJECT`, keyed by `Z_ENT`. **Entity numbers are looked up by name** in `Z_PRIMARYKEY` on every open (`ICNote` is 12 here, `ICFolder` 15, `ICAccount` 14), never hard-coded.
+
+**The numbered columns are probed, not assumed.** Where two entities declare the same property Core Data numbers the columns, and the number depends on the model version. On this store a note's title is `ZTITLE1`, a folder's is `ZTITLE2` (folders have no `ZNAME`) and an attachment's is `ZTITLE`; of seven date candidates notes populate only `ZCREATIONDATE3` and `ZMODIFICATIONDATE1`; a note's account is `ZACCOUNT7` and a folder's `ZACCOUNT8`. On open, each family (`ZTITLE`, `ZTITLE1` … `ZTITLE12`) is probed for the member the entity actually populates, and a family with no member at all is a named schema error. Missing tables, plain columns and entities are named the same way.
+
+**Note bodies are gzipped protobuf.** All 317 unlocked bodies start with the gzip magic and parse to the same layout: `NoteStoreProto` → field 2 `Document` → field 3 `Note`, holding the text in field 2 and repeated attribute runs in field 5. A run is a length (field 1), a paragraph style (field 2: style type, indent, and a checklist message whose field 2 is done/not done) and an optional attachment reference (field 12: identifier and UTI). This was verified rather than taken from the public reverse-engineering: the run lengths sum to the text's length **in UTF-16 code units** in all 317 notes, and each of the 191 U+FFFC characters sits in a length-1 run carrying an attachment reference, with no exception either way. The decoder is a small hand-rolled protobuf reader over `node:zlib`; there is no new dependency.
+
+The body comes back as plain text with structure kept where it is cheap: checklist items as `- [ ]` / `- [x]`, dashed and dotted items as `- ` and `• `, numbered items counted per indent level, indentation as two spaces a level. Each attachment becomes `[attachment: <name> (<type>)]`, the name taken from the user title, the generated title or the media file name. Tables (`com.apple.notes.table`) and drawings are attachments with their own payloads and appear as markers only. On this store all 317 bodies decode; the locked one is never handed to the decoder.
+
+**The 35 untitled notes are placeholders with nothing in them.** The open question from #65: 35 notes carry no `ZTITLE1` and no `ZCREATIONDATE3`. They also have no folder, no snippet and no modification date, and their `ZICNOTEDATA` row exists but its `ZDATA` is **NULL** — there is no body to decode. What they do have is `ZNEEDSINITIALFETCHFROMCLOUD = 1` (0 on every other note), no `ZSERVERRECORDDATA` (present on all 318 others), and a CloudKit *user-specific* record (`ZUSERSPECIFICSERVERRECORDDATA`, 33 of 35) with last-viewed timestamps. They are stubs Notes creates when the per-user record for a note (its read state) syncs but the note's own record never arrives — most plausibly notes deleted or unshared elsewhere. `ZNEEDSTOBEFETCHEDFROMCLOUD`, the flag checked in the issue, is a different one. So a title-only search was not missing 10% of the archive's content: there is no content. They are left out of search results and **counted** in every search and folder listing as `unfetchedNotes`, and `get_note` on one returns `bodyStatus: "unfetched"`.
+
+**Exclusions.** Notes with `ZMARKEDFORDELETION = 1`, and notes in a folder marked for deletion, are never returned. Notes in Recently Deleted (`ZFOLDERTYPE = 1`) are still notes and are returned when `includeDeleted` is set or a folder is named. A locked note is never dropped: it comes back as metadata with `locked: true`, and a text search matches it on its title only and says how many it did that for (`lockedTitleOnly`).
+
+**Ids are `ZIDENTIFIER`**, a UUID string, matched case-insensitively.
+
+### A text search is a scan, and says so
+
+As with Messages, a match is decided after decoding, so a text query cannot use an index. It is ordered most recently modified first and stops at the limit. An unmatched query decodes all 318 notes on this store in 16ms; the whole call, APFS clone included, is about 190ms. The ceiling is 20,000 notes. Every call reports `scanned`, `scanTruncated` and `exhausted`, plus `undecodable` for bodies that did not parse and were matched on their title only. Bodies are matched in full, attachment names included, and only then cut to a snippet around the match.
+
+### CLI
+
+```sh
+node src/notes-cli.ts folders
+node src/notes-cli.ts search --text invoice
+node src/notes-cli.ts search --folder Work --modified-from 2026-09-01
+node src/notes-cli.ts get --id <note-uuid>
+node src/notes-cli.ts get --id <note-uuid> --offset 8000
+node src/notes-cli.ts mcp       # stdio MCP server
+```
+
+`--db` points at a fixture. Without it the store is copied to a temp snapshot first; SQLite never opens the Notes group container.
+
+### Tools
+
+All read-only.
+
+| Tool | Arguments |
+|---|---|
+| `search_notes` | `text` (title or decoded body), `folder` (name or id), `modifiedFrom`, `modifiedTo`, `includeDeleted`, `limit` (default 20, cap 50) |
+| `get_note` | `id`, `offset`, `maxChars` — decoded body sliced with `nextOffset`, plus folder, account, dates and attachment names and types. `bodyStatus` is `decoded`, `locked`, `unfetched` or `undecodable` |
+| `list_note_folders` | — folders across every account, with account, parent folder, type and note count |
+
 ---
 
 ## Design rules
 
 **Read-only until proven.** That is half of a safety story — it bounds this server, not the session it runs in ([Untrusted content](#untrusted-content-what-read-only-does-not-protect)). Stages 1–3 physically cannot mutate mail. Mail's write verbs are only registered when `APPLEMAIL_ENABLE_WRITE=1`. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`; each server keeps its own, so enabling one kind of write never enables another. Messages has no write path and therefore no switch — sending is the least reversible act in this repo, and an unimplemented verb cannot be misconfigured. Reminders' `create_reminder` has its own switch, `APPLEREM_ENABLE_WRITE`, on the same terms as Calendar's.
 
-**SQLite never opens a live store.** Mail.app owns the envelope index, CalendarAgent owns `Calendar.sqlitedb`, imagent owns `chat.db`, remindd owns the Reminders stores, and all four are written continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
+**SQLite never opens a live store.** Mail.app owns the envelope index, CalendarAgent owns `Calendar.sqlitedb`, imagent owns `chat.db`, remindd owns the Reminders stores, notesd owns `NoteStore.sqlite`, and all five are written continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
 
 **A snapshot must be consistent or refused.** The database and its `-wal` are cloned as two operations, so a checkpoint in between can pair an old main image with a WAL describing pages it has never seen — which replays into structurally valid B-trees and would return silently wrong rows. The clone is bracketed by a fingerprint (size, mtime, ctime, inode of index/`-wal`/`-shm`) and retried if anything moved. `PRAGMA quick_check` is deliberately *not* used: it costs 374ms on a 52MB store with a fresh session per tool call, and it passes on exactly the corruption that matters.
 
@@ -482,7 +542,7 @@ scripts/deploy.sh --list
 scripts/deploy.sh <git-ref>    # publish a specific revision
 ```
 
-A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against **every** staged server — asserting each one's exact tool list (mail's five, calendar's three read-only, messages' four, reminders' three) and that no write verb has appeared in any of them, with both write gates forced off for the check — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
+A deploy exports the revision **from git**, so uncommitted and untracked files can never reach the copy Claude depends on. It then installs production dependencies, runs the suite, and completes a real MCP handshake against **every** staged server — asserting each one's exact tool list (mail's five, calendar's three read-only, messages' four, reminders' three, notes' three) and that no write verb has appeared in any of them, with both write gates forced off for the check — before `current` is flipped. A release that fails any step is discarded and `current` does not move.
 
 Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and are immutable; `current` is a symlink. Five are kept so `--rollback` has somewhere to go. Override with `APPLEMAIL_DEPLOY_ROOT` and `APPLEMAIL_KEEP_RELEASES`.
 
@@ -521,6 +581,7 @@ claude mcp add applemail -s user -- node ~/.local/share/applemail/current/src/se
 claude mcp add applecalendar -s user -- node ~/.local/share/applemail/current/src/calendar-server.ts
 claude mcp add applemessages -s user -- node ~/.local/share/applemail/current/src/messages-server.ts
 claude mcp add applereminders -s user -- node ~/.local/share/applemail/current/src/reminders-server.ts
+claude mcp add applenotes -s user -- node ~/.local/share/applemail/current/src/notes-server.ts
 ```
 
 To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools. Reminders works the same way with `APPLEREM_ENABLE_WRITE=1` on the `applereminders` registration.
@@ -549,7 +610,7 @@ Claude Code, Claude Desktop and GrokBotMCP on the mini then all read the same fi
 
 `-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
 
-**Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f 'src/(server|calendar-server|messages-server|reminders-server)\.ts'` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.
+**Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f 'src/(server|calendar-server|messages-server|reminders-server|notes-server)\.ts'` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.
 
 For development, point a project-scoped registration at the working tree instead — the repo ships a `.mcp.json` for exactly that, so running `claude` from inside this directory uses live source while the user-scoped registration stays on the deployed copy.
 
@@ -580,6 +641,11 @@ These are stdio servers, so **there is no URL to give it**. Settings → Connect
     "command": "/opt/homebrew/bin/node",
     "args": ["/Users/<you>/.local/share/applemail/current/src/reminders-server.ts"],
     "env": { "APPLEREM_ENABLE_WRITE": "1" }
+  },
+  "applenotes": {
+    "command": "/opt/homebrew/bin/node",
+    "args": ["/Users/<you>/.local/share/applemail/current/src/notes-server.ts"],
+    "env": {}
   }
 }
 ```
@@ -629,7 +695,7 @@ Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC
 
 Writes are blocked by four layers. They are not equivalent, and the distinction matters:
 
-1. **The live store is cloned**; SQLite is never pointed at `~/Library/Mail`, at the Calendar or Reminders group containers, or at `~/Library/Messages` (the `Attachments` tree included). Containment is checked after resolving symlinks, and by inode against the database *and its `-wal`/`-shm` sidecars* — a `-wal` holds pages not yet checkpointed into the main file, so a hardlink to one reaches live data just as directly. This protects the user's data specifically — it does not stop SQLite writing to the private snapshot.
+1. **The live store is cloned**; SQLite is never pointed at `~/Library/Mail`, at the Calendar, Reminders or Notes group containers, or at `~/Library/Messages` (the `Attachments` tree included). Containment is checked after resolving symlinks, and by inode against the database *and its `-wal`/`-shm` sidecars* — a `-wal` holds pages not yet checkpointed into the main file, so a hardlink to one reaches live data just as directly. This protects the user's data specifically — it does not stop SQLite writing to the private snapshot.
 2. `mode=ro` in the connection URI
 3. `readOnly: true` on the `DatabaseSync` handle
 4. A SQLite authorizer allowing only `SELECT`, `READ`, `FUNCTION` and `RECURSIVE`, plus a wrapper that rejects any statement not starting with `SELECT`
@@ -640,7 +706,7 @@ Every caller-supplied value reaches SQL as a bound parameter; `LIKE` patterns ar
 
 Output is bounded — result counts capped, bodies sliced with an explicit continuation offset, thread rows metadata-only — so no call can dump a mailbox into the context window. Calendar reads are capped the same way.
 
-Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth. Reminders registers three read-only tools, plus `create_reminder` only when `APPLEREM_ENABLE_WRITE=1`; like `create_event` it never touches SQLite and only ever adds.
+Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth. Reminders registers three read-only tools, plus `create_reminder` only when `APPLEREM_ENABLE_WRITE=1`; like `create_event` it never touches SQLite and only ever adds. Notes registers three read-only tools and has no write path.
 
 Calendar's write verbs are outside these layers by construction: neither touches SQLite. `create_event` is unregistered unless `APPLECAL_ENABLE_WRITE=1`, only ever adds an event, and cannot invite anyone. `delete_event` is unregistered unless `APPLECAL_ENABLE_DELETE=1`, is annotated `destructiveHint: true`, and is described under *Deleting* above.
 
@@ -680,17 +746,20 @@ The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Me
 - **A dateless message (`date IS NULL`) is excluded from every date range** rather than being treated as the year 2001. It is still returned by an unbounded search and is reachable when paging. No such row exists on the development store, but the column permits one.
 - **`item_type` 4 and 6 are not interpreted.** Nothing on the development store establishes what they mean, so they are reported as `chat event (item_type N)` rather than guessed at. Types 2007 and 4000 of `associated_message_type` are likewise left unmapped.
 - **Messages has no write path.** No send, reply, tapback, or delete — not even behind a flag.
+- **Notes is read-only.** No create, edit or delete. Locked notes are not decrypted; attachment payloads (the files under `Accounts/<uuid>/Media`, table and drawing contents) are not extracted, only named; hashtags and mentions are not surfaced beyond their attachment marker.
+- **Notes smart folders are untested on real data.** None exists on the development store. They are listed with `smart: true` and a note count of 0, and their saved query is not evaluated.
+- **Notes' Recently Deleted is recognised by `ZFOLDERTYPE = 1`**, verified by its name on the development store; other folder types are reported as `type N` rather than guessed at.
 
 ## Development
 
 ```sh
-npm test        # 470 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # @@T@@ tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages, Reminders or Notes
 ```
 
-Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
+Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db`, a set of Reminders stores and a `NoteStore.sqlite`. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The Notes fixture follows the same rule with **real gzipped protobuf** note bodies, and numbers its entities and columns differently from the development store so a hard-coded `ZTITLE1` or `Z_ENT = 12` would fail. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). **Mail body search implemented** (#28, #30). 470 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). **Mail body search implemented** (#28, #30). **Notes read-only implemented** (#65), including the note-body protobuf decoder. @@T@@ tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
