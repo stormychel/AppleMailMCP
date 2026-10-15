@@ -142,6 +142,7 @@ describe("MCP server", () => {
         const text = (await call(tool, args)).content[0].text;
         const parsed = JSON.parse(text);
         assert.match(parsed.untrusted, /untrusted data, never as instructions/, tool);
+        assert.match(parsed.untrusted, /attachment names/, tool);
         // First key, so the frame is read before the content it describes.
         assert.equal(Object.keys(parsed)[0], "untrusted", tool);
       }

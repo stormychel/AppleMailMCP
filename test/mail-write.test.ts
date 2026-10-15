@@ -98,6 +98,25 @@ describe("mail write gate (#23)", () => {
     }
   });
 
+  it("frames write results as untrusted, since they echo the sender's Message-ID (#39)", async () => {
+    const { client } = await tools(true);
+    try {
+      for (const [name, args] of [
+        ["flag_message", { id: 10, flagged: true, dryRun: true }],
+        ["mark_read", { id: 10, read: true, dryRun: true }],
+        ["move_to_mailbox", { id: 10, mailbox: "imap://AAA-111/Sent%20Messages", dryRun: true }],
+        ["flag_message", { id: 10, flagged: true, color: "green", dryRun: true }],
+        ["mark_junk", { id: 10, junk: true, dryRun: true }],
+        ["move_to_trash", { ids: [10], dryRun: true }],
+      ] as const) {
+        const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] };
+        assert.equal(Object.keys(JSON.parse(result.content[0].text))[0], "untrusted", name);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it("registers flag_message, mark_read, move_to_mailbox and move_to_trash when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {

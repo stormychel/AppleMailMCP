@@ -245,12 +245,12 @@ export function createMailServer(
             isMailRunning: options.isMailRunning,
           };
           if (args.color === undefined) {
-            return setFlag(session.index, args.id, args.flagged, writeOptions);
+            return markUntrusted(setFlag(session.index, args.id, args.flagged, writeOptions));
           }
           if (!args.flagged) {
             throw new Error("color only applies when flagging; pass flagged: true, or leave color out to unflag.");
           }
-          return setFlagColor(session.index, args.id, args.color, writeOptions);
+          return markUntrusted(setFlagColor(session.index, args.id, args.color, writeOptions));
         }),
     );
 
@@ -271,11 +271,11 @@ export function createMailServer(
       },
       async (args) =>
         withSession((session) =>
-          setRead(session.index, args.id, args.read, {
+          markUntrusted(setRead(session.index, args.id, args.read, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
-          }),
+          })),
         ),
     );
 
@@ -297,11 +297,11 @@ export function createMailServer(
       },
       async (args) =>
         withSession((session) =>
-          setJunk(session.index, args.id, args.junk, {
+          markUntrusted(setJunk(session.index, args.id, args.junk, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
-          }),
+          })),
         ),
     );
 
@@ -330,12 +330,12 @@ export function createMailServer(
       },
       async (args) =>
         withSession((session) =>
-          moveMessage(session.index, args.id, args.mailbox, {
+          markUntrusted(moveMessage(session.index, args.id, args.mailbox, {
             dryRun: args.dryRun === true,
             allowCrossAccount: args.allowCrossAccount === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
-          }),
+          })),
         ),
     );
 
@@ -362,11 +362,11 @@ export function createMailServer(
       },
       async (args) =>
         withSession((session) =>
-          trashMessages(session.index, args.ids, {
+          markUntrusted(trashMessages(session.index, args.ids, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
-          }),
+          })),
         ),
     );
   }
