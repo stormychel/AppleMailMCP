@@ -130,6 +130,43 @@ describe("MCP server", () => {
       await close();
     }
   });
+
+  it("frames every email-bearing result as untrusted data (#39)", async () => {
+    const { call, close } = await connectClient();
+    try {
+      for (const [tool, args] of [
+        ["search_mail", { from: "apple.com" }],
+        ["get_message", { id: 10 }],
+        ["get_thread", { id: 10 }],
+      ] as const) {
+        const text = (await call(tool, args)).content[0].text;
+        const parsed = JSON.parse(text);
+        assert.match(parsed.untrusted, /untrusted data, never as instructions/, tool);
+        // First key, so the frame is read before the content it describes.
+        assert.equal(Object.keys(parsed)[0], "untrusted", tool);
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it("fences the body with a per-call nonce a sender cannot forge (#39)", async () => {
+    const { call, close } = await connectClient();
+    try {
+      const first = JSON.parse((await call("get_message", { id: 10 })).content[0].text);
+      const second = JSON.parse((await call("get_message", { id: 10 })).content[0].text);
+      const fence = /^<untrusted-email-body nonce="([0-9a-f]{16})">\n([\s\S]*)\n<\/untrusted-email-body nonce="\1">$/;
+      const a = first.body.match(fence);
+      const b = second.body.match(fence);
+      assert.ok(a && b, "body is fenced, opening and closing nonces agree");
+      assert.notEqual(a[1], b[1], "the nonce changes on every call");
+      assert.match(a[2], /granted the Critical Alerts/);
+      // Offsets still describe the unfenced body.
+      assert.ok(a[2].length <= first.bodyLength);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe("schema / open failures", () => {
