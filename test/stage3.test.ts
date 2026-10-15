@@ -104,6 +104,8 @@ describe("MCP server", () => {
       const result = await call("get_message", { id: 999999 });
       assert.equal(result.isError, true);
       assert.match(JSON.parse(result.content[0].text).error, /not found locally/i);
+      // An error can quote email-derived text, so it carries the frame as well (#39).
+      assert.equal(Object.keys(JSON.parse(result.content[0].text))[0], "untrusted");
     } finally {
       await close();
     }

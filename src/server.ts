@@ -86,7 +86,9 @@ export function createMailServer(
       const message = error instanceof Error ? error.message : String(error);
       return {
         isError: true,
-        content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+        // Framed too: an error can quote a value that came from an email, such
+        // as a Message-ID that osascript or spawnSync rejected (#39).
+        content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }), null, 2) }],
       };
     } finally {
       session?.close();
