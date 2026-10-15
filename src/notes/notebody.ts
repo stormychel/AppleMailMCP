@@ -85,12 +85,25 @@ type Field =
 class ProtobufError extends Error {}
 
 /**
+ * Fields kept per message before the blob is treated as hostile. The store
+ * checked peaks well under a thousand attribute runs in one note; a crafted
+ * body inflating to 64 MiB of two-byte fields would otherwise become tens of
+ * millions of objects and exhaust the heap, which no catch can recover from.
+ */
+export const MAX_KEPT_FIELDS = 100_000;
+
+/**
  * The four wire types this format uses. Values past 2^53 lose precision, which
  * only touches fields this code ignores (timestamps, hashes); lengths and enums
  * are small. Groups (wire 3/4) are deprecated and absent here, so meeting one
  * means the bytes are not what this code thinks they are.
+ *
+ * Only the field numbers in `keep` are materialised; every other field is
+ * walked past without allocating, so the CRDT graph, fonts and timestamps cost
+ * nothing however many of them a blob carries. At most `MAX_KEPT_FIELDS` are
+ * kept.
  */
-export function readFields(buf: Buffer): Field[] {
+export function readFields(buf: Buffer, keep?: ReadonlySet<number>): Field[] {
   const fields: Field[] = [];
   let i = 0;
   const varint = (): number => {
@@ -124,20 +137,37 @@ export function readFields(buf: Buffer): Field[] {
     if (field === 0) {
       throw new ProtobufError("field number 0");
     }
+    let entry: Field;
     if (wire === 0) {
-      fields.push({ field, wire, value: varint() });
+      entry = { field, wire, value: varint() };
     } else if (wire === 2) {
-      fields.push({ field, wire, bytes: take(varint()) });
+      entry = { field, wire, bytes: take(varint()) };
     } else if (wire === 1) {
-      fields.push({ field, wire, bytes: take(8) });
+      entry = { field, wire, bytes: take(8) };
     } else if (wire === 5) {
-      fields.push({ field, wire, bytes: take(4) });
+      entry = { field, wire, bytes: take(4) };
     } else {
       throw new ProtobufError(`unsupported wire type ${wire}`);
     }
+    if (keep && !keep.has(field)) {
+      continue;
+    }
+    if (fields.length >= MAX_KEPT_FIELDS) {
+      throw new ProtobufError(`more than ${MAX_KEPT_FIELDS} fields in one message`);
+    }
+    fields.push(entry);
   }
   return fields;
 }
+
+// The fields each message is read for; everything else is skipped.
+const ROOT_FIELDS = new Set([2]);
+const DOCUMENT_FIELDS = new Set([3]);
+const NOTE_FIELDS = new Set([2, 5]);
+const RUN_FIELDS = new Set([1, 2, 12]);
+const STYLE_FIELDS = new Set([1, 4, 5]);
+const CHECKLIST_FIELDS = new Set([2]);
+const ATTACHMENT_FIELDS = new Set([1, 2]);
 
 function message(fields: Field[], field: number): Buffer | null {
   for (const f of fields) {
@@ -171,12 +201,12 @@ export function parseNoteBody(blob: unknown): NoteDocument | null {
   }
   try {
     const raw = gunzipSync(buf, { maxOutputLength: MAX_INFLATED_BYTES });
-    const document = message(readFields(raw), 2);
-    const note = document && message(readFields(document), 3);
+    const document = message(readFields(raw, ROOT_FIELDS), 2);
+    const note = document && message(readFields(document, DOCUMENT_FIELDS), 3);
     if (!note) {
       return null;
     }
-    const noteFields = readFields(note);
+    const noteFields = readFields(note, NOTE_FIELDS);
     const text = message(noteFields, 2);
     if (text === null) {
       return null;
@@ -184,7 +214,7 @@ export function parseNoteBody(blob: unknown): NoteDocument | null {
     const runs: AttributeRun[] = [];
     for (const f of noteFields) {
       if (f.field === 5 && f.wire === 2) {
-        runs.push(parseRun(readFields(f.bytes)));
+        runs.push(parseRun(readFields(f.bytes, RUN_FIELDS)));
       }
     }
     return { text: text.toString("utf8"), runs };
@@ -198,14 +228,14 @@ function parseRun(fields: Field[]): AttributeRun {
   const attachmentBytes = message(fields, 12);
   return {
     length: scalar(fields, 1) ?? 0,
-    style: styleBytes ? parseStyle(readFields(styleBytes)) : null,
-    attachment: attachmentBytes ? parseAttachment(readFields(attachmentBytes)) : null,
+    style: styleBytes ? parseStyle(readFields(styleBytes, STYLE_FIELDS)) : null,
+    attachment: attachmentBytes ? parseAttachment(readFields(attachmentBytes, ATTACHMENT_FIELDS)) : null,
   };
 }
 
 function parseStyle(fields: Field[]): ParagraphStyle {
   const checklist = message(fields, 5);
-  const done = checklist ? scalar(readFields(checklist), 2) : null;
+  const done = checklist ? scalar(readFields(checklist, CHECKLIST_FIELDS), 2) : null;
   return {
     type: scalar(fields, 1),
     indent: scalar(fields, 4) ?? 0,
@@ -306,7 +336,10 @@ function prefix(style: ParagraphStyle | null, counters: number[]): string {
   const indent = Math.min(Math.max(0, style?.indent ?? 0), MAX_INDENT);
   const pad = "  ".repeat(indent);
   if (type !== STYLE.numbered) {
-    counters.length = 0;
+    // Anything else at this level ends the numbering here and deeper, but an
+    // outer numbered list survives an indented bullet: "1. a / - x / 2. b".
+    // An unindented plain paragraph therefore ends every list.
+    counters.length = Math.min(counters.length, indent);
   }
   switch (type) {
     case STYLE.checklist:

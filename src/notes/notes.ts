@@ -407,7 +407,14 @@ function sliceBody(text: string | null, offset: number, maxChars: number) {
   }
   const start = Math.max(0, Math.floor(offset));
   const cap = Math.min(Math.max(1, Math.floor(maxChars)), MAX_BODY_CHARS);
-  const body = text.slice(start, start + cap);
+  let end = Math.min(text.length, start + cap);
+  // Never end a slice between the two halves of a surrogate pair, or the emoji
+  // is lost from both pages. Cut back one; if that would leave the page empty
+  // (maxChars 1 on a pair), take the whole pair instead so paging still moves.
+  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) {
+    end = end - 1 > start ? end - 1 : end + 1;
+  }
+  const body = text.slice(start, end);
   const truncated = start + body.length < text.length;
   return {
     body,
@@ -416,6 +423,10 @@ function sliceBody(text: string | null, offset: number, maxChars: number) {
     bodyTruncated: truncated,
     nextOffset: truncated ? start + body.length : null,
   };
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
 }
 
 function toRow(raw: RawNote): NoteRow {

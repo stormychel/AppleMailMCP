@@ -16,7 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { gzipSync } from "node:zlib";
 import { after, describe, it } from "node:test";
 import { parseRangeBound } from "../src/calendar/format.ts";
-import { parseNoteBody, readFields, renderNoteText } from "../src/notes/notebody.ts";
+import { MAX_KEPT_FIELDS, parseNoteBody, readFields, renderNoteText } from "../src/notes/notebody.ts";
 import { getNote, listNoteFolders, searchNotes } from "../src/notes/notes.ts";
 import { openNotesSession, type NotesSession } from "../src/notes/session.ts";
 import {
@@ -55,7 +55,24 @@ function drifted(name: string, sql: string): string {
   return path;
 }
 
-const bare = (ref: { id: string; type: string | null } | null) => (ref ? `[${ref.type}]` : "[?]");
+/** A length-delimited protobuf field, for hand-built hostile blobs. */
+function lengthField(field: number, payload: Buffer): Buffer {
+  const length: number[] = [];
+  let v = payload.length;
+  while (v >= 0x80) {
+    length.push((v % 128) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  length.push(v);
+  return Buffer.concat([Buffer.from([field * 8 + 2, ...length]), payload]);
+}
+
+/** A gzipped NoteStoreProto around raw Note bytes. */
+function wrapNote(note: Buffer): Buffer {
+  return gzipSync(lengthField(2, lengthField(3, note)));
+}
+
+const bare =(ref: { id: string; type: string | null } | null) => (ref ? `[${ref.type}]` : "[?]");
 
 describe("note body decoder", () => {
   it("decodes the text and keeps checklist state", () => {
@@ -88,6 +105,47 @@ describe("note body decoder", () => {
       renderNoteText(doc, bare),
       "1. One\n  1. One.a\n  2. One.b\n2. Two\nplain\n1. Again\n- dash\n• dot",
     );
+  });
+
+  it("keeps an outer numbered list counting across an indented bullet", () => {
+    const doc = parseNoteBody(
+      noteBlob([
+        { text: "a\n", style: STYLE.numbered },
+        { text: "x\n", style: STYLE.dashed, indent: 1 },
+        { text: "b\n", style: STYLE.numbered },
+        { text: "c\n", style: STYLE.numbered, indent: 1 },
+        { text: "y\n", style: STYLE.dashed, indent: 1 },
+        { text: "d\n", style: STYLE.numbered, indent: 1 },
+        { text: "e\n", style: STYLE.numbered },
+        { text: "bullet\n", style: STYLE.dashed },
+        { text: "f\n", style: STYLE.numbered },
+      ]),
+    )!;
+    assert.equal(
+      renderNoteText(doc, bare),
+      "1. a\n  - x\n2. b\n  1. c\n  - y\n  1. d\n3. e\n- bullet\n1. f",
+    );
+  });
+
+  it("refuses a blob made of more kept fields than any real note, instead of exhausting the heap", () => {
+    // Two bytes per empty attribute run: tiny once gzipped, millions of objects if materialised.
+    const runs = Buffer.alloc((MAX_KEPT_FIELDS + 1) * 2);
+    for (let i = 0; i < runs.length; i += 2) {
+      runs[i] = 0x2a;
+    }
+    const blob = wrapNote(Buffer.concat([lengthField(2, Buffer.from("x")), runs]));
+    assert.ok(blob.length < 64 * 1024, `fixture blob should be small, is ${blob.length}`);
+    assert.equal(parseNoteBody(blob), null);
+  });
+
+  it("walks past fields it does not read without counting them", () => {
+    // A million run timestamps' worth of field 13 at the note level: skipped, not kept.
+    const noise = Buffer.alloc(1_000_000 * 2);
+    for (let i = 0; i < noise.length; i += 2) {
+      noise[i] = 0x68;
+    }
+    const doc = parseNoteBody(wrapNote(Buffer.concat([lengthField(2, Buffer.from("hello")), noise])));
+    assert.equal(doc?.text, "hello");
   });
 
   it("counts run lengths in UTF-16 code units, so an attachment after an emoji lands in place", () => {
@@ -309,6 +367,24 @@ describe("getNote", () => {
       const rest = getNote(session, NOTE_IDS.plan, { offset: first.nextOffset!, maxChars: 20000 });
       assert.equal(first.body! + rest.body!, full);
       assert.equal(rest.nextOffset, null);
+    });
+  });
+
+  it("never splits a surrogate pair across pages", () => {
+    withSession((session) => {
+      const full = getNote(session, NOTE_IDS.plan).body!;
+      const at = full.indexOf("🚀");
+      assert.ok(at > 0);
+      // A cut one code unit into the emoji moves back to before it.
+      const first = getNote(session, NOTE_IDS.plan, { maxChars: at + 1 });
+      assert.equal(first.body, full.slice(0, at));
+      assert.equal(first.nextOffset, at);
+      // A one-character page on the emoji takes the whole pair rather than stalling.
+      const pair = getNote(session, NOTE_IDS.plan, { offset: at, maxChars: 1 });
+      assert.equal(pair.body, "🚀");
+      assert.equal(pair.nextOffset, at + 2);
+      const rest = getNote(session, NOTE_IDS.plan, { offset: first.nextOffset!, maxChars: 20000 });
+      assert.equal(first.body! + rest.body!, full);
     });
   });
 
