@@ -134,12 +134,24 @@ export function emlxRfc822Range(filePath: string): { start: number; end: number 
 
 /** The message bytes as a stream, never held in memory whole. */
 export function openEmlxRfc822(filePath: string): Readable {
-  const { start, end } = emlxRfc822Range(filePath);
+  return openEmlxRfc822Clipped(filePath).stream;
+}
+
+/**
+ * As openEmlxRfc822, stopping after `maxBytes` and saying whether it did.
+ * Body search uses it (#30): the text parts of a message come before its
+ * attachments, and parsing a 19 MB attachment only to throw it away took 4 s
+ * and 300 MB on a real store.
+ */
+export function openEmlxRfc822Clipped(filePath: string, maxBytes?: number): { stream: Readable; clipped: boolean } {
+  const { start, end: fullEnd } = emlxRfc822Range(filePath);
+  const clipped = maxBytes !== undefined && fullEnd - start > maxBytes;
+  const end = clipped ? start + maxBytes : fullEnd;
   if (end <= start) {
-    return Readable.from([]);
+    return { stream: Readable.from([]), clipped };
   }
   // createReadStream's `end` is inclusive.
-  return createReadStream(filePath, { start, end: end - 1 });
+  return { stream: createReadStream(filePath, { start, end: end - 1 }), clipped };
 }
 
 export function buildEmlx(rfc822: Buffer | string, trailer = ""): Buffer {

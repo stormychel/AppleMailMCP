@@ -8,7 +8,7 @@
 import { MailParser, type AttachmentStream, type MessageText } from "mailparser";
 import type { Readable } from "node:stream";
 import type { ReadOnlyIndex } from "./db.ts";
-import { openEmlxRfc822, resolveBodyFile } from "./emlx.ts";
+import { openEmlxRfc822Clipped, resolveBodyFile } from "./emlx.ts";
 import { htmlToText } from "./html.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
 import { wrapIndexError } from "./schema.ts";
@@ -36,7 +36,7 @@ export type MessageDetail = SearchRow & {
  * is deliberately absent: a file removed between resolving and reading is this
  * message's body going away, which "unavailable" describes correctly.
  */
-const OPERATIONAL_CODES = new Set(["EACCES", "EPERM", "EMFILE", "ENFILE"]);
+export const OPERATIONAL_CODES = new Set(["EACCES", "EPERM", "EMFILE", "ENFILE"]);
 
 export type ThreadResult = {
   conversationId: number;
@@ -215,7 +215,10 @@ function sliceBody(
  * 23 MB message with four photos peaked at 297 MB. Here each attachment is
  * counted as it passes and let go, so memory no longer grows with it.
  */
-function parseRfc822(path: string): Promise<{ text: string | null; attachments: AttachmentInfo[] }> {
+export function parseRfc822(
+  path: string,
+  options: { textOnly?: boolean; maxBytes?: number } = {},
+): Promise<{ text: string | null; attachments: AttachmentInfo[]; clipped: boolean }> {
   return new Promise((resolve, reject) => {
     const attachments: AttachmentInfo[] = [];
     let plain = "";
@@ -233,13 +236,22 @@ function parseRfc822(path: string): Promise<{ text: string | null; attachments: 
     // Opening reads and validates the length line synchronously, so a
     // malformed file rejects here with the same errors as before.
     let source: Readable;
+    let clipped = false;
     try {
-      source = openEmlxRfc822(path);
+      ({ stream: source, clipped } = openEmlxRfc822Clipped(path, options.maxBytes));
     } catch (error) {
       reject(error);
       return;
     }
-    const parser = new MailParser();
+    // textOnly is the body search's mode (#30). mailparser otherwise renders
+    // every plain part to HTML and every HTML-only part to text with its own
+    // converter, which was most of a 21 ms per-message parse on a real store.
+    // Skipping both leaves the HTML-only case to htmlToText below.
+    const parser = new MailParser(
+      options.textOnly
+        ? { skipHtmlToText: true, skipTextToHtml: true, skipTextLinks: true, skipImageLinks: true }
+        : {},
+    );
 
     parser.on("data", (data: AttachmentStream | MessageText) => {
       if (data.type === "attachment") {
@@ -271,7 +283,7 @@ function parseRfc822(path: string): Promise<{ text: string | null; attachments: 
       }
       settled = true;
       const trimmed = plain.trim();
-      resolve({ text: trimmed || (html ? htmlToText(html) : null), attachments });
+      resolve({ text: trimmed || (html ? htmlToText(html) : null), attachments, clipped });
     });
     source.pipe(parser);
   });

@@ -8,9 +8,9 @@
 import { DEFAULT_LIMIT, MAX_LIMIT, type ReadOnlyIndex } from "./db.ts";
 import { peekBodyFile } from "./emlx.ts";
 import { clampLimit, epochToIso, escapeLike, formatFrom, likeContains, LOCAL_ONLY_NOTE, NOT_FOUND_LOCALLY } from "./format.ts";
-import type { MailStore, SearchQuery, SearchRow } from "./types.ts";
+import type { BodyAvailability, MailStore, SearchQuery, SearchRow } from "./types.ts";
 
-type RawRow = {
+export type RawRow = {
   id: number;
   date_received: number | null;
   sender_address: string | null;
@@ -103,6 +103,17 @@ function highestIdIssued(index: ReadOnlyIndex): number {
     : null;
   const present = index.get<{ id: number | null }>(`SELECT max(ROWID) AS id FROM messages`)?.id ?? 0;
   return Math.max(issued ?? 0, present);
+}
+
+/**
+ * The rows the index filters select, newest first, before any body is read.
+ * A body search (#30) narrows with these and then scans at most `cap` of them;
+ * the caller asks for one more than it will scan, so it can tell a candidate
+ * set that ran out from one the cap cut short.
+ */
+export function searchCandidates(index: ReadOnlyIndex, query: SearchQuery, cap: number): RawRow[] {
+  const { sql, params } = buildSearchSql(query, cap);
+  return index.all<RawRow>(sql, params);
 }
 
 /**
@@ -259,10 +270,12 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
   return { sql, params };
 }
 
-function toSearchRow(row: RawRow, store: MailStore | null): SearchRow {
-  const availability = store
+export function toSearchRow(row: RawRow, store: MailStore | null, known?: BodyAvailability): SearchRow {
+  // A body search has already resolved the file; resolving it again per match
+  // would repeat the containment walk for nothing.
+  const availability = known ?? (store
     ? peekBodyFile(store, row.id, row.mailbox).status
-    : "unknown";
+    : "unknown");
   return {
     id: row.id,
     date: epochToIso(row.date_received),
