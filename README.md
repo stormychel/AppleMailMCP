@@ -161,9 +161,20 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Schema-version detection — errors on an unknown `properties.version`, refusing to guess column meanings
 - [x] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` table or version row (Apple has bumped this before and will again). Only `V10` is known; the live-store guard still covers an unknown one
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
-- [ ] Benchmarks: index search vs. the AppleScript equivalent
+- [x] Benchmarks: index search vs. the AppleScript equivalent — `scripts/bench.ts` (#27), below
 - [ ] Full-text search, which the index doesn't cover — **not** through Spotlight (#30, decided below); a bounded `.emlx` body scan instead (#28)
 - [ ] Packaging + install docs
+
+#### Benchmark: index vs AppleScript `whose`
+
+`node scripts/bench.ts --mailbox <url> --from <s> --subject <s> [--after <date>] [--runs n]` runs one query both ways: through a fresh snapshot of the envelope index, exactly as every tool call does, and through Mail.app as `messages of <mailbox> whose sender contains … and subject contains … and date received > …`. Both are read-only; Mail has to be running already. Measured on this Mac (macOS 26.6, Mail running and idle) on 2026-10-15:
+
+| Mailbox (size) | Query | Matches (index / Mail) | Index: snapshot + query | AppleScript `whose` |
+|---|---|---|---|---|
+| Work (2,213) | sender `apple.com`, subject `App`, since 2025-01-01 | 84 / 84 | 45–47 ms | 18.1 s, 19.6 s, 74.1 s on the first three runs; 2.8 s median once warm |
+| Sent Messages (5,699) | sender `michel`, subject `invoice` | 6 / 6 | 44 ms | 0.37 s median |
+
+The index's cost is flat: about 15–25 ms to clone and open the snapshot and 20–30 ms for the query, regardless of the mailbox. AppleScript's depends on the mailbox, the predicate and Mail's own cache — a cold `whose` over a couple of thousand messages took 18–74 s, the same query warm took 2.8 s — and it needs Mail running, an Automation grant, and blocks Mail's event loop while it works. That spread, more than the median, is the reason the read path is SQLite.
 
 ---
 
