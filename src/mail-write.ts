@@ -609,7 +609,10 @@ function guessTrashUrl(index: ReadOnlyIndex, ref: MailMessageRef): string {
 
 /** Mail's path for a Trash, as an index url in the message's own account. */
 function indexUrlFor(index: ReadOnlyIndex, ref: MailMessageRef, path: string): string {
-  const match = sameAccountMailboxes(index, ref).filter((m) => m.path === path);
+  // Mail's name and the index's encoded url need not use the same Unicode
+  // normalisation, as search's mailbox filter already allows for.
+  const wanted = path.normalize("NFC");
+  const match = sameAccountMailboxes(index, ref).filter((m) => m.path.normalize("NFC") === wanted);
   if (match.length !== 1) {
     throw new Error(
       `Mail.app names "${path}" as this account's Trash, but the index has ${match.length === 0 ? "no" : "more than one"} ` +
@@ -671,6 +674,7 @@ end run
 
 -- "parent" is reserved in AppleScript, hence the longer names.
 on mailboxPath(theMailbox)
+  my requireMail()
   tell application "Mail"
     set thePath to name of theMailbox
     set current to theMailbox

@@ -658,6 +658,20 @@ describe("trashMessages (#73)", () => {
     assert.deepEqual(s.calls(), ["0"]);
   });
 
+  it("matches Mail's Trash name to the index whatever its Unicode normalisation", () => {
+    const db = new DatabaseSync(trashFixture.indexPath);
+    db.exec(`
+      INSERT INTO mailboxes (ROWID, url, total_count, unread_count)
+        VALUES (62, 'imap://CCC-333/${encodeURIComponent("Éléments supprimés".normalize("NFD"))}', 0, 0);
+    `);
+    db.close();
+    const s = mailStub("trash-nfc", `CCC-333\u001f${"Éléments supprimés".normalize("NFC")}`);
+    const result = withTrashIndex((index) => trashMessages(index, [20], { osascriptPath: s.path, isMailRunning: () => true }));
+    const [only] = result.results;
+    assert.ok(only.ok, JSON.stringify(only));
+    assert.equal(only.to, `imap://CCC-333/${encodeURIComponent("Éléments supprimés".normalize("NFD"))}`);
+  });
+
   it("refuses a message that is already in the Trash", () => {
     const db = new DatabaseSync(trashFixture.indexPath);
     db.exec(`
@@ -675,5 +689,9 @@ describe("trashMessages (#73)", () => {
   it("only reads in the Trash listing script, and rebuilds nested paths", () => {
     assert.doesNotMatch(TRASH_MAILBOXES_SCRIPT, /\b(move|delete|set (read|flagged|deleted) status)\b/);
     assert.match(TRASH_MAILBOXES_SCRIPT, /container of current/);
+    // Every tell is guarded, so a Mail that quits mid-listing is not relaunched.
+    const tells = TRASH_MAILBOXES_SCRIPT.match(/tell application "Mail"/g) ?? [];
+    const guarded = TRASH_MAILBOXES_SCRIPT.match(/my requireMail\(\)\n\s+tell application "Mail"/g) ?? [];
+    assert.equal(guarded.length, tells.length);
   });
 });
