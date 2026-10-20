@@ -76,6 +76,22 @@ function mailboxUrlVariants(name: string): string[] {
   return [...new Set(variants)];
 }
 
+/**
+ * The names Mail and the common servers give an account's Trash, as the last
+ * segment of a mailbox url: iCloud and On My Mac use "Deleted Messages",
+ * Gmail "[Gmail]/Trash" (or "Bin" in some regions), Exchange "Deleted Items".
+ *
+ * The index records no mailbox roles, so this is a name match. A Trash under
+ * another name — a localised one, say — is not recognised and stays in
+ * results. Mail.app itself knows the real one; move_to_trash asks it.
+ */
+export const TRASH_MAILBOX_NAMES = ["Trash", "Deleted Messages", "Deleted Items", "Bin"] as const;
+
+export function isTrashMailboxUrl(url: string): boolean {
+  const leaf = url.split("/").pop() ?? "";
+  return TRASH_MAILBOX_NAMES.some((name) => leaf.toLowerCase() === encodeURIComponent(name).toLowerCase());
+}
+
 function buildSearchSql(query: SearchQuery, limit: number): { sql: string; params: unknown[] } {
   const where: string[] = [];
   const params: unknown[] = [];
@@ -90,6 +106,22 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
   }
   if (!query.includeDeleted) {
     where.push("m.deleted = 0");
+  }
+  // `deleted` is the IMAP \Deleted flag, and a message in the Trash does not
+  // carry it, so includeDeleted alone let Trash through (#73). Trash is left
+  // out of a plain search too, but not when the caller names a mailbox — they
+  // chose where to look — and not for a lookup by id or conversation, which
+  // get_message and get_thread rely on to find a message wherever it is.
+  if (
+    !query.includeDeleted &&
+    !query.mailbox &&
+    query.id === undefined &&
+    query.conversationId === undefined
+  ) {
+    for (const name of TRASH_MAILBOX_NAMES) {
+      where.push("mb.url NOT LIKE ? ESCAPE '#'");
+      params.push(`%/${escapeLike(encodeURIComponent(name))}`);
+    }
   }
   if (query.sender) {
     where.push("(sender_addr.address LIKE ? ESCAPE '#' OR sender_addr.comment LIKE ? ESCAPE '#')");

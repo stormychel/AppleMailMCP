@@ -7,6 +7,8 @@
 
 import type { ReadOnlyIndex } from "./db.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
+import { isTrashMailboxUrl, TRASH_MAILBOX_NAMES } from "./search.ts";
+import { parseMailboxUrl } from "./store.ts";
 import {
   explainMailFailure,
   LOCATE_MESSAGE_HANDLER,
@@ -515,3 +517,177 @@ end sourceState
 ${LOCATE_MESSAGE_HANDLER}`;
 
 export { MOVE_SCRIPT };
+
+/** The most ids one move_to_trash call takes, each being a move of its own. */
+export const MAX_TRASH_IDS = 50;
+
+export type TrashOutcome =
+  | ({ ok: true; trash: string; guessed: boolean } & MoveResult)
+  | { ok: false; id: number; error: string };
+
+export type TrashResult = {
+  dryRun: boolean;
+  moved: number;
+  failed: number;
+  results: TrashOutcome[];
+};
+
+/**
+ * Moves messages to their own account's Trash through Mail.app (#73), one at
+ * a time, reporting each id's outcome so one failure does not hide the rest.
+ *
+ * Nothing is deleted. Mail's `delete` would do, but with an account's "move
+ * deleted messages to the Trash" setting off it marks the message deleted in
+ * place instead, and the server expunges it. So this is a plain move, to the
+ * mailbox Mail itself names as that account's Trash, and an account Mail
+ * names none for is refused. The index records no mailbox roles, so a dry run
+ * cannot ask Mail and guesses from the name instead; `guessed` says so.
+ */
+export function trashMessages(
+  index: ReadOnlyIndex,
+  ids: number[],
+  options: WriteOptions & { settleSeconds?: number } = {},
+): TrashResult {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) {
+    throw new Error("No message ids given.");
+  }
+  if (unique.length > MAX_TRASH_IDS) {
+    throw new Error(`At most ${MAX_TRASH_IDS} messages per call; got ${unique.length}.`);
+  }
+  // Asked once per call, and only on a real run: a dry run does not contact Mail.
+  let trashes: Map<string, string> | null = null;
+  const results: TrashOutcome[] = [];
+  for (const id of unique) {
+    try {
+      const target = resolveWriteTarget(index, id);
+      const account = target.ref.accountId ?? "";
+      let trash: string;
+      let guessed: boolean;
+      if (options.dryRun) {
+        trash = guessTrashUrl(index, target.ref);
+        guessed = true;
+      } else {
+        trashes ??= askTrashMailboxes(options);
+        const path = trashes.get(account);
+        if (path === undefined) {
+          throw new Error(
+            `Mail.app names no Trash mailbox for ${account ? `account ${account}` : "On My Mac"}, so message ${id} ` +
+              "was not moved. Nothing is ever deleted outright.",
+          );
+        }
+        trash = indexUrlFor(index, target.ref, path);
+        guessed = false;
+      }
+      const moved = moveMessage(index, id, trash, options);
+      results.push({ ok: true, trash, guessed, ...moved });
+    } catch (error) {
+      results.push({ ok: false, id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const moved = results.filter((r) => r.ok).length;
+  return { dryRun: options.dryRun === true, moved, failed: results.length - moved, results };
+}
+
+/** The index mailbox, in the message's own account, whose url names a Trash; refused unless exactly one does. */
+function guessTrashUrl(index: ReadOnlyIndex, ref: MailMessageRef): string {
+  const found = sameAccountMailboxes(index, ref).filter((m) => isTrashMailboxUrl(m.url));
+  // The same preference order as the names: iCloud also carries an unused
+  // "Deleted Items", and its Trash is "Deleted Messages".
+  for (const name of TRASH_MAILBOX_NAMES) {
+    const match = found.filter((m) => m.path.split("/").pop()?.toLowerCase() === name.toLowerCase());
+    if (match.length === 1) return match[0].url;
+    if (match.length > 1) {
+      throw new Error(`More than one mailbox in this account looks like its Trash: ${match.map((m) => m.url).join(", ")}.`);
+    }
+  }
+  throw new Error(
+    `No mailbox in this account is named like a Trash (${TRASH_MAILBOX_NAMES.join(", ")}). ` +
+      "A real run asks Mail.app instead, which may still find one.",
+  );
+}
+
+/** Mail's path for a Trash, as an index url in the message's own account. */
+function indexUrlFor(index: ReadOnlyIndex, ref: MailMessageRef, path: string): string {
+  const match = sameAccountMailboxes(index, ref).filter((m) => m.path === path);
+  if (match.length !== 1) {
+    throw new Error(
+      `Mail.app names "${path}" as this account's Trash, but the index has ${match.length === 0 ? "no" : "more than one"} ` +
+        "mailbox of that path in the account. Nothing was moved.",
+    );
+  }
+  return match[0].url;
+}
+
+function sameAccountMailboxes(index: ReadOnlyIndex, ref: MailMessageRef): { url: string; path: string }[] {
+  return index
+    .all<{ url: string }>(`SELECT url FROM mailboxes`)
+    .map((row) => ({ url: row.url, parsed: parseMailboxUrl(row.url) }))
+    .filter(({ parsed }) =>
+      ref.accountId === null ? parsed.scheme === "local" : parsed.scheme !== "local" && parsed.accountId === ref.accountId,
+    )
+    .map(({ url, parsed }) => ({ url, path: parsed.path }));
+}
+
+/** Account id ("" for On My Mac) to the path of the mailbox Mail uses as its Trash. */
+function askTrashMailboxes(options: MailRunOptions): Map<string, string> {
+  const out = runMailScript(TRASH_MAILBOXES_SCRIPT, [], { ...options, explain: explainWriteFailure }) ?? "";
+  const trashes = new Map<string, string>();
+  for (const line of out.split("\n")) {
+    if (!line.trim()) continue;
+    const fields = line.split("\u001f");
+    if (fields.length !== 2 || !fields[1]) {
+      throw new Error(`Mail.app returned an unexpected answer (${JSON.stringify(out)}) when asked for its Trash mailboxes.`);
+    }
+    trashes.set(fields[0], fields[1]);
+  }
+  return trashes;
+}
+
+/**
+ * Read-only. Lists the mailboxes inside Mail's top-level Trash, one per
+ * account, each as its account id ("" for On My Mac) and its full path.
+ * Mail's `name` is only the last segment — Gmail's Trash is "Trash" inside
+ * "[Gmail]" — so the path is rebuilt through each mailbox's container.
+ * Checked on 2026-10-20: iCloud gives "Deleted Messages", Google
+ * "[Gmail]/Trash", On My Mac "Deleted Messages".
+ */
+const TRASH_MAILBOXES_SCRIPT = `
+on run argv
+  set rows to {}
+  my requireMail()
+  tell application "Mail"
+    repeat with theMailbox in (mailboxes of trash mailbox)
+      set accountId to ""
+      try
+        set accountId to id of (account of theMailbox)
+      end try
+      set end of rows to accountId & (character id 31) & my mailboxPath(theMailbox)
+    end repeat
+  end tell
+  set AppleScript's text item delimiters to linefeed
+  return rows as text
+end run
+
+-- "parent" is reserved in AppleScript, hence the longer names.
+on mailboxPath(theMailbox)
+  tell application "Mail"
+    set thePath to name of theMailbox
+    set current to theMailbox
+    repeat 32 times
+      try
+        set enclosing to container of current
+        set enclosingClass to class of enclosing as text
+      on error
+        exit repeat
+      end try
+      if enclosingClass is not "container" and enclosingClass is not "mailbox" then exit repeat
+      set thePath to (name of enclosing) & "/" & thePath
+      set current to enclosing
+    end repeat
+  end tell
+  return thePath
+end mailboxPath
+`;
+
+export { TRASH_MAILBOXES_SCRIPT };

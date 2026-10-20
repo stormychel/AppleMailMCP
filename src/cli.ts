@@ -8,7 +8,7 @@
 
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
-import { moveMessage, setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import { moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
@@ -26,6 +26,7 @@ const USAGE = `Usage:
   applemail mark-unread --id <n> [--dry-run] (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail move --id <n> --dest <mailbox url> [--cross-account] [--dry-run]
                                            (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail trash --id <n> [--dry-run]     (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -47,7 +48,8 @@ Options:
   --unread           Only unread messages
   --flagged          Only flagged messages
   --unflagged        Only unflagged messages
-  --include-deleted  Include deleted = 1 rows (default: deleted = 0)
+  --include-deleted  Include deleted = 1 rows, and Trash mailboxes when
+                     --mailbox is not given (default: both left out)
   --limit <n>        Max rows (default 50, hard cap 1000)
                      Any option may be written --option=value, which also
                      passes a value that itself begins with --
@@ -146,6 +148,16 @@ async function main(): Promise<void> {
           allowCrossAccount: flags.crossAccount === true,
         }),
       );
+      return;
+    }
+    if (command === "trash") {
+      if (!flags.dryRun && !writeEnabled()) {
+        fail(`writing is disabled. Set ${WRITE_ENV}=1 to allow it, or pass --dry-run to see what would change.`);
+      }
+      if (flags.id === undefined) {
+        fail("--id is required for trash");
+      }
+      printJson(trashMessages(session.index, [flags.id], { dryRun: flags.dryRun === true }));
       return;
     }
     if (command === "list-mailboxes") {
