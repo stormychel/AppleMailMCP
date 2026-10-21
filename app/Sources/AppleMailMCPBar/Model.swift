@@ -94,6 +94,8 @@ final class Model {
         overrides = RegistrationOverrides.scan()
         registrations = Registrations.scan()
         health = Health.read()
+        // Whether this is a developer Mac can change under the app (a first deploy, say).
+        refreshLicense()
         recheckLicenseIfDue()
     }
 
