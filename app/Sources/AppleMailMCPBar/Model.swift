@@ -27,6 +27,11 @@ final class Model {
     var registrations: [Registrations.Host: [ServerKind: Registrations.State]] = [:]
     var registering = false
     var health: [Health.Report] = []
+    var licenseStatus: License.Status = .notRequired
+    var activating = false
+    @ObservationIgnored private var recheckingLicense = false
+    /// A failed re-check (offline) is tried again hourly, not on every refresh.
+    @ObservationIgnored private var lastLicenseAttempt: Date?
 
     @ObservationIgnored private var timer: Timer?
     /// Set when a check is asked for while one runs, so the newer request is not dropped.
@@ -71,6 +76,7 @@ final class Model {
         }
         // Activation follows a deploy made since, which changes the source.
         source = ServerSource.current(defaults: defaults)
+        refreshLicense()
         refresh()
         checkForUpdate()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -88,6 +94,82 @@ final class Model {
         overrides = RegistrationOverrides.scan()
         registrations = Registrations.scan()
         health = Health.read()
+        recheckLicenseIfDue()
+    }
+
+    // MARK: License
+
+    private static let verifiedKey = "licenseVerifiedAt"
+    private static let revokedKey = "licenseRevoked"
+    /// Fingerprints of every key this Mac has sent an activation for. Gumroad may count a use
+    /// even when the answer never arrives, so activating one of them again counts nothing,
+    /// and a timeout or keychain failure never costs a seat. The 3-Mac limit still applies.
+    private static let countedKey = "licenseCountedFingerprints"
+
+    func refreshLicense() {
+        let verified = defaults.object(forKey: Model.verifiedKey) as? Date
+        licenseStatus = License.status(
+            key: LicenseKeychain.read(), lastVerified: verified,
+            revokedReason: defaults.string(forKey: Model.revokedKey)
+        )
+    }
+
+    /// Activates a key on this Mac, which counts one of its activations at Gumroad.
+    func activate(_ key: String) {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !activating else { return }
+        activating = true
+        let fingerprint = License.fingerprint(key)
+        var counted = defaults.stringArray(forKey: Model.countedKey) ?? []
+        let alreadyCounted = counted.contains(fingerprint)
+        if !alreadyCounted {
+            counted = Array((counted + [fingerprint]).suffix(20))
+            defaults.set(counted, forKey: Model.countedKey)
+        }
+        Task {
+            do {
+                switch try await License.verify(key: key, activating: true, counting: !alreadyCounted) {
+                case .valid:
+                    try LicenseKeychain.write(key)
+                    defaults.set(Date(), forKey: Model.verifiedKey)
+                    defaults.removeObject(forKey: Model.revokedKey)
+                    message = "Activated. Thank you!"
+                case .rejected(let reason):
+                    message = reason
+                }
+            } catch {
+                message = "Couldn't reach Gumroad to check the key. Check the connection and try again."
+            }
+            activating = false
+            refreshLicense()
+        }
+    }
+
+    /// A weekly check of an active key, which counts no use. A failed connection changes
+    /// nothing; only Gumroad saying no (a refund, say) marks the license revoked.
+    private func recheckLicenseIfDue() {
+        guard License.isEnforced, !recheckingLicense,
+              License.needsRecheck(lastVerified: defaults.object(forKey: Model.verifiedKey) as? Date),
+              lastLicenseAttempt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true,
+              let key = LicenseKeychain.read()
+        else { return }
+        recheckingLicense = true
+        lastLicenseAttempt = Date()
+        Task {
+            // Applied only to the key it checked: an activation of another key meanwhile wins.
+            if let verdict = try? await License.verify(key: key, activating: false),
+               !activating, LicenseKeychain.read() == key {
+                switch verdict {
+                case .valid:
+                    defaults.set(Date(), forKey: Model.verifiedKey)
+                    defaults.removeObject(forKey: Model.revokedKey)
+                case .rejected(let reason):
+                    defaults.set(reason, forKey: Model.revokedKey)
+                }
+            }
+            recheckingLicense = false
+            refreshLicense()
+        }
     }
 
     // MARK: Setup
@@ -184,6 +266,10 @@ final class Model {
     func register(on host: Registrations.Host) {
         let kinds = missing(on: host)
         guard !kinds.isEmpty, !registering else { return }
+        guard licenseStatus.permitsSetup else {
+            message = "Activate AppleMailMCP with your license key first."
+            return
+        }
         registering = true
         Task.detached {
             var result: String

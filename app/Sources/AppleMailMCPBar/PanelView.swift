@@ -29,6 +29,21 @@ struct PanelView: View {
                 .padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.green.opacity(0.12)))
             }
+            if let notice = licenseNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill").foregroundStyle(.orange)
+                    Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Activate") {
+                        openWindow(id: "setup")
+                        NSApp.activate()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.12)))
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     servers
@@ -52,6 +67,16 @@ struct PanelView: View {
         }
         .padding(14)
         .frame(width: 340)
+    }
+
+    /// Why the license wants attention, if it does (#100). The servers carry on regardless.
+    private var licenseNotice: String? {
+        switch model.licenseStatus {
+        case .notRequired, .active: nil
+        case .unlicensed: "Not activated yet."
+        case .lapsed: "The license couldn't be checked for a month. Connect to the internet to check it."
+        case .revoked(let reason): reason
+        }
     }
 
     // MARK: Header

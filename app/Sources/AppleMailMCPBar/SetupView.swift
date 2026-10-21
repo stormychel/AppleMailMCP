@@ -13,6 +13,10 @@ import SwiftUI
 struct SetupView: View {
     @Bindable var model: Model
     @Environment(\.dismiss) private var dismiss
+    @State private var key = ""
+
+    /// Steps are numbered from here: the license step only exists in a licensed build.
+    private var first: Int { License.isEnforced ? 2 : 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -23,14 +27,42 @@ struct SetupView: View {
                     .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 20, weight: .semibold)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Set up AppleMailMCP").font(.title2.weight(.semibold))
-                    Text("Three steps, and Claude can read your Mail, Calendar, Messages, Reminders and Notes. Everything stays on this Mac.")
+                    Text("A few steps, and Claude can read your Mail, Calendar, Messages, Reminders and Notes. Everything stays on this Mac.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            step(1, "Connect Claude", done: connected) {
+            if License.isEnforced {
+                step(1, "Activate", done: model.licenseStatus.permitsSetup) {
+                    if model.licenseStatus.permitsSetup {
+                        Label("Activated on this Mac.", systemImage: "checkmark.seal.fill")
+                            .font(.callout).foregroundStyle(.green)
+                    } else {
+                        Text("Paste the license key from your Gumroad receipt.")
+                            .font(.callout)
+                        HStack {
+                            TextField("License key", text: $key)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .onSubmit { model.activate(key) }
+                            Button("Activate") { model.activate(key) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.activating || key.trimmingCharacters(in: .whitespaces).isEmpty)
+                            if model.activating { ProgressView().controlSize(.small) }
+                        }
+                        if case .revoked(let reason) = model.licenseStatus {
+                            Label(reason, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red)
+                        }
+                        if let store = License.storeURL {
+                            Link("Don't have a key? Buy AppleMailMCP", destination: store).font(.caption)
+                        }
+                    }
+                }
+            }
+
+            step(first, "Connect Claude", done: connected) {
                 if model.registrations.isEmpty {
                     Text("No Claude app found. Install Claude Desktop, or Claude Code, then come back.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -45,7 +77,7 @@ struct SetupView: View {
                         } else {
                             Button("Connect") { model.register(on: host) }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(model.registering || model.release == nil)
+                                .disabled(model.registering || model.release == nil || !model.licenseStatus.permitsSetup)
                         }
                     }
                 }
@@ -56,7 +88,7 @@ struct SetupView: View {
                 }
             }
 
-            step(2, "Allow Full Disk Access", done: !anyDenied && anyRead) {
+            step(first + 1, "Allow Full Disk Access", done: !anyDenied && anyRead) {
                 Text("macOS keeps Mail, Messages and Notes private. Turn on Full Disk Access for **Claude**, and for your terminal app if you use Claude Code. Then quit and reopen that app.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -68,7 +100,7 @@ struct SetupView: View {
                 }
             }
 
-            step(3, "Try it", done: anyRead) {
+            step(first + 2, "Try it", done: anyRead) {
                 Text("In Claude, ask: **“What are my three most recent emails?”** Each source turns green here once Claude has used it.")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)

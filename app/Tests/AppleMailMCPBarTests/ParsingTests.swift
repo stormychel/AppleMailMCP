@@ -245,3 +245,50 @@ import Testing
         #expect(grouped[0].reports.count == 1)
     }
 }
+
+@Suite struct Licensing {
+    func json(_ text: String) -> Data { Data(text.utf8) }
+
+    @Test func gumroadAnswersBecomeVerdicts() {
+        #expect(License.verdict(from: json(#"{"success": true, "uses": 1, "purchase": {"refunded": false}}"#), activating: true) == .valid(uses: 1))
+        #expect(License.verdict(from: json(#"{"success": false, "message": "That license does not exist for the provided product."}"#), activating: true)
+            == .rejected("That license does not exist for the provided product."))
+        #expect(License.verdict(from: json(#"{"success": true, "uses": 1, "purchase": {"refunded": true}}"#), activating: false) == .rejected("This purchase was refunded."))
+        #expect(License.verdict(from: json(#"{"success": true, "uses": 1, "purchase": {"disputed": true, "dispute_won": true}}"#), activating: false) == .valid(uses: 1))
+        // The activation limit applies when activating, never to a re-check of a Mac already counted.
+        #expect(License.verdict(from: json(#"{"success": true, "uses": 4, "purchase": {}}"#), activating: true) != .valid(uses: 4))
+        #expect(License.verdict(from: json(#"{"success": true, "uses": 4, "purchase": {}}"#), activating: false) == .valid(uses: 4))
+        #expect(License.verdict(from: json("<html>"), activating: true) == nil)
+        #expect(License.verdict(from: json(#"{"error": "rate limited"}"#), activating: true) == nil)
+    }
+
+    @Test func statusFollowsTheLastGoodCheckAndItsGrace() {
+        let now = Date()
+        #expect(License.status(key: "K", lastVerified: now, revokedReason: nil, now: now, enforced: false) == .notRequired)
+        #expect(License.status(key: nil, lastVerified: nil, revokedReason: nil, now: now, enforced: true) == .unlicensed)
+        #expect(License.status(key: "K", lastVerified: now.addingTimeInterval(-29 * 86400), revokedReason: nil, now: now, enforced: true) == .active)
+        #expect(License.status(key: "K", lastVerified: now.addingTimeInterval(-31 * 86400), revokedReason: nil, now: now, enforced: true) == .lapsed)
+        #expect(License.status(key: "K", lastVerified: now, revokedReason: "refunded", now: now, enforced: true) == .revoked("refunded"))
+        #expect(License.Status.lapsed.permitsSetup)
+        #expect(!License.Status.revoked("x").permitsSetup)
+    }
+
+    @Test func anOutageIsNotARejection() async throws {
+        let outage: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            #expect(body.contains("license_key=A%2BB"))
+            #expect(body.contains("increment_uses_count=false"))
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+        }
+        await #expect(throws: URLError.self) { try await License.verify(key: "A+B", activating: false, fetch: outage) }
+        let limited: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            (Data(#"{"success": false, "message": "slow down"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+        }
+        await #expect(throws: URLError.self) { try await License.verify(key: "K", activating: false, fetch: limited) }
+        let unknown: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            (Data(#"{"success": false, "message": "That license does not exist for the provided product."}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+        #expect(try await License.verify(key: "K", activating: true, fetch: unknown) == .rejected("That license does not exist for the provided product."))
+        #expect(License.fingerprint(" K ") == License.fingerprint("K"))
+    }
+}
