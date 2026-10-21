@@ -13,7 +13,7 @@ import { z } from "zod";
 import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
-import { search } from "./search.ts";
+import { searchMail } from "./body-search.ts";
 import { COMPOSE_ENV, composeDraft, composeEnabled, MAX_BODY_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS } from "./mail-compose.ts";
 import {
   FLAG_COLORS,
@@ -126,13 +126,20 @@ export function createMailServer(
             "Polling cursor: only messages with an id above this, oldest first. Pass the result's nextAfterId " +
               "on the next call to get what arrived since. A moved message reappears, as Mail gives it a new id.",
           ),
+        body: z
+          .string()
+          .optional()
+          .describe(
+            "Body text substring, case-insensitive. A bounded scan: the other filters pick the candidates, newest " +
+              "first, and at most 2,000 bodies are read. Only exhausted: true makes a short or empty result complete",
+          ),
         limit: limitSchema.describe(`Max rows (default ${MCP_DEFAULT_LIMIT}, cap ${MCP_MAX_LIMIT})`),
       },
       annotations: READ_ONLY,
     },
     async (args) =>
-      withSession((session) =>
-        markUntrusted(search(
+      withSession(async (session) =>
+        markUntrusted(await searchMail(
           session.index,
           {
             sender: args.from,
@@ -145,6 +152,7 @@ export function createMailServer(
             flagged: args.flagged,
             includeDeleted: args.includeDeleted,
             afterId: args.afterId,
+            body: args.body,
             limit: args.limit ?? MCP_DEFAULT_LIMIT,
           },
           { store: session.store },

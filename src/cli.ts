@@ -23,10 +23,10 @@ import {
   type FlagColor,
 } from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
+import { searchMail, type BodySearchQuery } from "./body-search.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
 import { openSession } from "./session.ts";
-import type { SearchQuery } from "./types.ts";
 
 const USAGE = `Usage:
   applemail search [options]
@@ -62,6 +62,9 @@ Options:
   --from <text>      Sender address or display name substring
   --to <text>        Recipient address or display name substring
   --subject <text>   Subject substring
+  --body <text>      Body text substring, case-insensitive (search). Reads at
+                     most 2,000 bodies, newest first, after the other filters;
+                     the result's exhausted says whether that was all of them
   --after <date>     date_received >= ISO-8601 (or unix epoch)
   --before <date>    date_received <= ISO-8601 (or unix epoch)
   --mailbox <text>   Mailbox url/path substring (e.g. INBOX)
@@ -139,7 +142,7 @@ async function main(): Promise<void> {
   const session = openSession({ indexPath: flags.index });
   try {
     if (command === "search") {
-      printJson(search(session.index, searchQueryFromFlags(flags), { store: session.store }));
+      printJson(await searchMail(session.index, searchQueryFromFlags(flags), { store: session.store }));
       return;
     }
     if (command === "get" || command === "get-message") {
@@ -250,6 +253,7 @@ type Flags = {
   from?: string;
   to?: string;
   subject?: string;
+  body?: string;
   after?: string;
   before?: string;
   mailbox?: string;
@@ -321,6 +325,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--subject":
         flags.subject = next();
+        break;
+      case "--body":
+        flags.body = next();
         break;
       case "--after":
         flags.after = next();
@@ -400,7 +407,7 @@ function parseFlags(argv: string[]): Flags {
   return flags;
 }
 
-function searchQueryFromFlags(flags: Flags): SearchQuery {
+function searchQueryFromFlags(flags: Flags): BodySearchQuery {
   return {
     sender: flags.from,
     recipient: flags.to,
@@ -412,6 +419,7 @@ function searchQueryFromFlags(flags: Flags): SearchQuery {
     flagged: flags.flagged ? true : flags.unflagged ? false : undefined,
     includeDeleted: flags.includeDeleted,
     afterId: flags.afterId,
+    body: flags.body,
     limit: flags.limit,
   };
 }

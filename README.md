@@ -180,7 +180,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` table or version row (Apple has bumped this before and will again). Only `V10` is known; the live-store guard still covers an unknown one
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [x] Benchmarks: index search vs. the AppleScript equivalent — `scripts/bench.ts` (#27), below
-- [ ] Full-text search, which the index doesn't cover — **not** through Spotlight (#30, decided below); a bounded `.emlx` body scan instead (#28)
+- [x] Full-text body search (#28, #30) — `body` on `search_mail` and `--body` on the CLI, an on-demand scan of `.emlx` bodies rather than the Spotlight backend #28 first asked for. Spotlight is not reachable: on macOS 26.6, `mdfind 'kMDItemContentType == "com.apple.mail.emlx"'` returns nothing (also with `-onlyin ~/Library/Mail`) and `mdls` on an `.emlx` shows no subject, although the index's `searchable_messages` table says Mail has indexed 13,178 of 13,325 messages — Mail writes to its own private CoreSpotlight index, which `mdfind` cannot query. A whole-store scan is no default either: 30,023 `.emlx` files, 3.6 GB, and `grep -l` over all of them took 140 s. So the index filters pick the candidates, newest first, and only those bodies are read — see "A body search is a scan, and says so" below
 - [x] Packaging + install docs — `scripts/deploy.sh` is the package step (no npm publish: the repo is private and nothing is compiled), and [Install](#install) walks through Full Disk Access, registration and the write switches (#29)
 
 #### Benchmark: index vs AppleScript `whose`
@@ -446,6 +446,7 @@ MailKit was ruled out. Its only new-mail hook is a message action extension, whi
 node src/cli.ts search --from apple.com --subject entitlement
 node src/cli.ts search --mailbox "Deleted Messages" --after 20260801 --limit 5
 node src/cli.ts search --after-id 134500   # new since id 134500, oldest first; pass nextAfterId next time
+node src/cli.ts search --body "tracking number" --after 20260901 --limit 5   # reads bodies; see below
 node src/cli.ts get --id 121906
 node src/cli.ts thread --id 121906
 node src/cli.ts bridge-check --id 121906   # asks Mail.app for the same message, read-only
@@ -597,13 +598,19 @@ Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_re
 
 **Mail.app has to be open.** A write, and the read-only `bridge-check`, refuse when Mail is not running rather than launching it: a background agent starting Mail also starts a full sync. Set `APPLEMAIL_LAUNCH=1` to allow launching instead. A dry run never needs Mail. There is no way to ask macOS whether Automation is already permitted without prompting, so the first write of a session may sit on that prompt — the runner waits up to 10 minutes for it, and a denial is reported as such with where to grant it.
 
+**A body search is a scan, and says so** (#28, #30). The envelope index holds no body text, and Spotlight cannot be asked for it (see Stage 5), so `body` is matched against each candidate's decoded text — plain text, or the HTML part converted to text when there is none, after quoted-printable or base64 decoding, lowercased, NFC-normalised and with runs of whitespace collapsed, so a phrase still matches across a hard line wrap. There is no diacritic folding (`cafe` does not find `café`) and no full Unicode case folding (`STRASSE` does not find `straße`). The other filters run first, in SQL, and pick the candidates newest first; at most **2,000** bodies are read per call, within a **20-second** budget, and the scan stops as soon as `limit` matches are found. Bodies go through the same containment-checked resolution as `get_message`.
+
+Every body search reports `scanned` and **`exhausted`**, which is true only when every candidate the filters selected was read: filling the limit also stops the scan, so a short or empty answer is the whole answer only then. `scanTruncated` and `truncatedBy` say which bound cut it short. A zero result keeps the "not found locally" wording and adds how many bodies were read, so a capped scan is not mistaken for an exhaustive one. Three counts keep the scan honest about what it could not see: `bodyUnavailable` (no `.emlx` on this Mac, or one that would not parse — never quietly treated as a non-match), `bodyPartial` (a `.partial.emlx`, Mail's text-only copy, whose text *is* searched — a third of the measured store is stored that way) and `bodyClipped` (messages over 2 MB, searched in their first 2 MB only, where the text parts sit ahead of the attachments). Attachment contents are never searched.
+
+Measured on this Mac's store, read-only through the snapshot: a query matching nothing reads the full 2,000 bodies (187 MB) in about 6 s end to end, peaking around 250 MB of memory; `--body invoice --limit 20` found its 20 after 1,045 bodies in 3.6 s; a common word found 20 within 60 bodies in 0.6 s. Bodies are parsed sixteen at a time, text only — the attachment and HTML-rendering work `get_message` does is skipped — which took the per-message cost from 25 ms to about 3 ms; capping each message at 2 MB halved the peak memory, which one 19 MB message had otherwise pushed to 500 MB.
+
 **A move changes the message's id.** Checked on this Mac: moving a message to Archive and back took it from 128700 to 128701 to 128702, with its Message-ID intact, and the copy took about four seconds to appear. `move_to_mailbox` waits up to 20 seconds for it, finds it in the destination by Message-ID (ignoring any copies already there), and returns that id. If it has not appeared in time, `newId` is null and the note says to search for it rather than move it again. Every move also reports `sourceRemains`: whether the message is still in the mailbox it came from, asked of Mail by the id it had there.
 
 **A move to another account is a copy and a delete** (#66), which is why it needs `allowCrossAccount` on the call rather than just a destination url. Mail uploads the message to the other server and then deletes it here, so it can fail half-way and leave the message in both: that is what `sourceRemains: true` means, and nothing here can clear the leftover — there is no delete verb. The wait is a minute rather than 20 seconds, because the copy travels to another server. `local://` is an account like any other for this purpose: Inbox to On My Mac is a cross-account move.
 
 | Tool | Arguments |
 |---|---|
-| `search_mail` | `from`, `to`, `subject`, `mailbox`, `after`, `before`, `unread`, `flagged`, `includeDeleted`, `limit` (default 20, cap 50) |
+| `search_mail` | `from`, `to`, `subject`, `mailbox`, `after`, `before`, `unread`, `flagged`, `includeDeleted`, `body`, `limit` (default 20, cap 50). `body` is a case-insensitive substring of the message text: a bounded scan that adds `scanned`, `scanTruncated`, `exhausted`, `bodyUnavailable`, `bodyPartial` and `bodyClipped` to the result |
 | `get_message` | `id`, `offset`, `maxChars` — body is sliced, with `nextOffset` for continuation |
 | `get_thread` | `id`, `limit` — reconstructed via `conversation_id` |
 | `list_mailboxes` | — |
@@ -677,13 +684,13 @@ The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Me
 ## Development
 
 ```sh
-npm test        # 357 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 470 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 357 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). **Mail body search implemented** (#28, #30). 470 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
