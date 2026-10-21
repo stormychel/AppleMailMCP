@@ -11,8 +11,8 @@
 #
 #    app/bundle-server.sh <dest>          dest becomes Contents/Resources/server
 #
-#  NODE_VERSION picks another Node, NODE_ARCHS the slices (default both; a
-#  universal Node is about 240 MB, 84 MB zipped, half that for arm64 alone);
+#  NODE_VERSION picks another Node, NODE_ARCHS the slices (default arm64: the
+#  app is Apple silicon only; "arm64 x64" makes a universal Node, twice the size);
 #  REF another revision (default HEAD). Like
 #  deploy.sh it exports from git, so uncommitted edits never ship.
 #
@@ -22,15 +22,15 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
 dest="${1:?usage: bundle-server.sh <dest>}"
 NODE_VERSION="${NODE_VERSION:-24.22.1}"
-NODE_ARCHS="${NODE_ARCHS:-arm64 x64}"
+NODE_ARCHS="${NODE_ARCHS:-arm64}"
 REF="${REF:-HEAD}"
 cache="$here/build/node-cache/v$NODE_VERSION"
 
 rm -rf "$dest"
 mkdir -p "$dest/bin" "$cache"
 
-# Both architectures, checked against the release's published SHA-256 sums, then
-# joined into one universal binary: the app runs on Apple silicon and Intel alike.
+# Each slice checked against the release's published SHA-256 sums, then joined with
+# lipo, which for the default single slice is a plain copy.
 base="https://nodejs.org/dist/v$NODE_VERSION"
 [ -s "$cache/SHASUMS256.txt" ] || curl -fsSL "$base/SHASUMS256.txt" -o "$cache/SHASUMS256.txt"
 slices=()
