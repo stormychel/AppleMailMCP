@@ -127,6 +127,10 @@ export function reportHealth(server: string, find: () => string, root?: string, 
     renameSync(temporary, file);
   } catch {
     // Reporting is advisory; only a half-written temporary file is cleaned up.
-    if (temporary) rmSync(temporary, { force: true });
+    try {
+      if (temporary) rmSync(temporary, { force: true });
+    } catch {
+      // Nor may the cleanup cost the server.
+    }
   }
 }

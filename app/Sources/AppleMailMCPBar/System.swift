@@ -610,8 +610,9 @@ enum Health {
     }
 
     /// Reports this old describe an app nobody has started a server from in a month
-    /// (renamed, removed): they are deleted rather than shown, as are temporary files a
-    /// server died before renaming.
+    /// (renamed, removed), and are left out. They are not deleted: a server may be renaming
+    /// a fresh report onto the same name at that moment, and the files are tiny, one per
+    /// server and app. Temporary files a server died before renaming are deleted.
     static let retention: TimeInterval = 30 * 24 * 3600
 
     static func read(dir: URL = Paths.health, now: Date = Date()) -> [Report] {
@@ -626,10 +627,7 @@ enum Health {
                 continue
             }
             guard name.hasSuffix(".json") else { continue }
-            if now.timeIntervalSince(modified) > retention {
-                try? fm.removeItem(at: url)
-                continue
-            }
+            if now.timeIntervalSince(modified) > retention { continue }
             if let data = try? Data(contentsOf: url), let report = try? JSONDecoder().decode(Report.self, from: data) {
                 reports.append(report)
             }
