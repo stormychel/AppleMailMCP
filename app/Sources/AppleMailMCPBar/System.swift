@@ -159,39 +159,43 @@ enum ServerSource: String, Sendable {
     /// is re-pointed. A link at a deploy.sh release means someone deployed since, and the
     /// source follows that rather than undoing it.
     static func activateBundled(defaults: UserDefaults = .standard) throws {
-        guard let server = Paths.bundledServer else { return }
-        try withDeployLock {
-            // The Node link is kept in either mode: registrations may name it.
-            try point(Paths.node, at: server.appending(path: "bin/node"))
-            guard current(defaults: defaults) == .bundled else { return }
-            let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path)
-            if let target, !target.hasSuffix("/Contents/Resources/server") {
-                defaults.set(ServerSource.checkout.rawValue, forKey: key)
-                return
-            }
-            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
-            let stamp = "\(server.path)#\(build)#\(Release.bundledSHA(in: server) ?? "")"
-            guard target != server.path || defaults.string(forKey: stampKey) != stamp else { return }
-            try point(Paths.current, at: server)
-            defaults.set(stamp, forKey: stampKey)
-        }
+        try withDeployLock { try activateBundledLocked(defaults: defaults) }
     }
 
-    /// Switches source and points `current` to match. Checkout goes to the newest deploy.sh release.
+    /// The same, for a caller already holding deploy.sh's lock.
+    private static func activateBundledLocked(defaults: UserDefaults) throws {
+        guard let server = Paths.bundledServer else { return }
+        // The Node link is kept in either mode: registrations may name it.
+        try point(Paths.node, at: server.appending(path: "bin/node"))
+        guard current(defaults: defaults) == .bundled else { return }
+        let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path)
+        if let target, !target.hasSuffix("/Contents/Resources/server") {
+            defaults.set(ServerSource.checkout.rawValue, forKey: key)
+            return
+        }
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        let stamp = "\(server.path)#\(build)#\(Release.bundledSHA(in: server) ?? "")"
+        guard target != server.path || defaults.string(forKey: stampKey) != stamp else { return }
+        try point(Paths.current, at: server)
+        defaults.set(stamp, forKey: stampKey)
+    }
+
+    /// Switches source and points `current` to match, all under one hold of deploy.sh's
+    /// lock. Checkout goes to the newest deploy.sh release.
     static func select(_ source: ServerSource, defaults: UserDefaults = .standard) throws {
-        switch source {
-        case .bundled:
-            guard let server = Paths.bundledServer else { throw SourceError.noBundle }
-            try withDeployLock { try point(Paths.current, at: server) }
-            defaults.set(source.rawValue, forKey: key)
-            defaults.removeObject(forKey: stampKey)
-            try activateBundled(defaults: defaults)
-        case .checkout:
-            try withDeployLock {
+        guard source == .checkout || Paths.bundledServer != nil else { throw SourceError.noBundle }
+        try withDeployLock {
+            switch source {
+            case .bundled:
+                try point(Paths.current, at: Paths.bundledServer!)
+                defaults.set(source.rawValue, forKey: key)
+                defaults.removeObject(forKey: stampKey)
+                try activateBundledLocked(defaults: defaults)
+            case .checkout:
                 guard let release = newestRelease() else { throw SourceError.noReleases }
                 try point(Paths.current, at: release)
+                defaults.set(source.rawValue, forKey: key)
             }
-            defaults.set(source.rawValue, forKey: key)
         }
     }
 
@@ -232,7 +236,7 @@ enum ServerSource: String, Sendable {
             switch self {
             case .noBundle: "This copy of the app was built without its servers."
             case .noReleases: "There are no deploy.sh releases to switch to. Deploy from the checkout first."
-            case .locked: "A deploy is in progress. Try again when it finishes."
+            case .locked: "A deploy is in progress. Try again when it finishes; if none is running, remove \(Paths.deployLock.path)."
             case .notALink(let path): "\(path) is not a symlink, so it was left alone."
             case .renameFailed(let why): "Couldn't switch the servers: \(why)"
             }

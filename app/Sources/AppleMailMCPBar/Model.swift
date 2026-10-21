@@ -292,13 +292,14 @@ final class Model {
     func setSource(_ newSource: ServerSource) {
         do {
             try ServerSource.select(newSource, defaults: defaults)
-            source = newSource
+            source = ServerSource.current(defaults: defaults)
             update = nil
-            message = newSource == .bundled
+            message = source == .bundled
                 ? "Claude now runs the servers bundled with this app. Restart them to switch running sessions."
                 : "Claude now runs the newest deploy.sh release. Restart them to switch running sessions."
         } catch {
             message = error.localizedDescription
+            source = ServerSource.current(defaults: defaults)
         }
         refresh()
         checkForUpdate()
