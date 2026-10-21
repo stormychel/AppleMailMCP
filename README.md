@@ -162,7 +162,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` table or version row (Apple has bumped this before and will again). Only `V10` is known; the live-store guard still covers an unknown one
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [ ] Benchmarks: index search vs. the AppleScript equivalent
-- [ ] Optional Spotlight (`mdfind`) backend for full-text, which the index doesn't cover
+- [ ] Full-text search, which the index doesn't cover — **not** through Spotlight (#30, decided below); a bounded `.emlx` body scan instead (#28)
 - [ ] Packaging + install docs
 
 ---
@@ -386,7 +386,7 @@ Open reminders come back soonest due first, undated last; completed ones most re
 
 ## Open questions
 
-- Is Spotlight's mail index a better full-text backend than parsing `.emlx` on demand?
+- ~~Is Spotlight's mail index a better full-text backend than parsing `.emlx` on demand?~~ **Decided (#30): neither as stated.** On macOS 26.6 Mail indexes into its own CoreSpotlight store, which no other process can query: `mdfind` finds 0 `.emlx` files and `mdls` shows no subject, while the envelope index's `searchable_messages` lists 13,178 of 13,325 messages as indexed. Scanning the whole store is too slow to be the default (30,023 files, 3.6 GB: 27 s just to read them, 140 s to `grep`). So full-text is an on-demand body match over a candidate set the index narrows first, with a hard scan cap and honest `scanned` / `scanTruncated` reporting, the same shape as the Messages server's text scan (#28). Revisit only if Apple exposes Mail's CoreSpotlight index.
 - Should Stage 4 use MailKit for real-time new-mail events instead of polling?
 
 ---
