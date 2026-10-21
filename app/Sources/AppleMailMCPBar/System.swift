@@ -443,7 +443,13 @@ enum Registrations {
             Thread.sleep(forTimeInterval: 0.1)
         }
         if process.isRunning {
+            // SIGTERM, then SIGKILL for one that ignores it, and reaped either way: nothing
+            // may go on editing registrations after the panel has said it was stopped.
             process.terminate()
+            let grace = Date().addingTimeInterval(2)
+            while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.1) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
             throw RegistrationError.timedOut
         }
         return (process.terminationStatus == 0, (try? String(contentsOf: log, encoding: .utf8)) ?? "")
