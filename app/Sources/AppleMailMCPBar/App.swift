@@ -70,7 +70,12 @@ private func renderPreview(to url: URL) {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.prohibited)
     let dark = ProcessInfo.processInfo.environment["DARK"] == "1"
-    let model = Model()
+    // Throwaway defaults: rendering must not record a version as run, or the real app's
+    // next launch would miss its "Updated to" note.
+    let suite = "preview-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite) ?? .standard
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = Model(defaults: defaults)
     model.refresh()
     model.update = .upToDate
     let host = NSHostingView(rootView: PanelView(model: model, updater: nil)
