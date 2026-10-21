@@ -111,6 +111,7 @@ private func renderPreview(to url: URL) {
     let defaults = UserDefaults(suiteName: suite) ?? .standard
     defer { defaults.removePersistentDomain(forName: suite) }
     let model = Model(defaults: defaults)
+    model.refreshLicense()
     model.refresh()
     model.update = .upToDate
     // SETUP=1 draws the setup window instead of the panel.

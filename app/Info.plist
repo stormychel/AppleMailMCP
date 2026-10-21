@@ -24,6 +24,10 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>AMMGumroadProductID</key>
+	<string></string>
+	<key>AMMGumroadURL</key>
+	<string></string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Michel Storms</string>
 	<key>SUEnableInstallerLauncherService</key>

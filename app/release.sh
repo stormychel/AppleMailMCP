@@ -106,6 +106,11 @@ server="$app/Contents/Resources/server"
   exit 1
 }
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$built")" = "$build" ] || { echo "release: build number not applied" >&2; exit 1; }
+if [ -n "$(/usr/libexec/PlistBuddy -c 'Print :AMMGumroadProductID' "$built")" ]; then
+  echo "== licensing: on (Gumroad product $(/usr/libexec/PlistBuddy -c 'Print :AMMGumroadProductID' "$built"))"
+else
+  echo "== licensing: off (no GUMROAD_PRODUCT_ID)"
+fi
 identity="$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=\(Developer ID Application:.*\)/\1/p' | head -1)"
 [ -n "$identity" ] || { echo "release: the app is not Developer ID-signed; a release needs it" >&2; exit 1; }
 

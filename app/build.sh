@@ -18,6 +18,9 @@
 #  The servers ship inside, under Contents/Resources/server (bundle-server.sh, #98).
 #  NO_SERVER=1 leaves them out, for a quick build of the app alone.
 #
+#  GUMROAD_PRODUCT_ID turns the license check on (#100), GUMROAD_URL is where to buy.
+#  Without a product id the build needs no license, as every developer build does.
+#
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -55,6 +58,8 @@ fi
 if [ -n "${SPARKLE_PUBLIC_KEY+set}" ]; then
   /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_PUBLIC_KEY" "$plist"
 fi
+/usr/libexec/PlistBuddy -c "Set :AMMGumroadProductID ${GUMROAD_PRODUCT_ID:-}" "$plist"
+/usr/libexec/PlistBuddy -c "Set :AMMGumroadURL ${GUMROAD_URL:-}" "$plist"
 if [ -n "${VERSION:-}" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
 fi
