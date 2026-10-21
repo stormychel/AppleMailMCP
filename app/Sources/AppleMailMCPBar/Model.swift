@@ -459,7 +459,14 @@ final class Model {
         lines.append("AppleMailMCP \(appVersion) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
         lines.append("macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
         lines.append("servers: \(release.map { "\($0.sha), \($0.bundled ? "bundled" : "deploy.sh release")" } ?? "not installed"), source \(source.rawValue)")
-        lines.append("license: \(String(describing: licenseStatus))")
+        let license: String = switch licenseStatus {
+        case .notRequired: "not required"
+        case .unlicensed: "not activated"
+        case .active: "active"
+        case .lapsed: "lapsed"
+        case .revoked: "revoked"
+        }
+        lines.append("license: \(license)")
         for host in Registrations.Host.allCases {
             guard let states = registrations[host] else {
                 lines.append("\(host.title): not found")
@@ -477,8 +484,11 @@ final class Model {
         for (host, reports) in Health.byHost(health) {
             let parts = ServerKind.allCases.compactMap { kind in reports[kind].map { "\(kind.rawValue) \($0.state)" } }
             lines.append("access via \(host): \(parts.joined(separator: ", "))")
-            for report in reports.values where report.detail != nil {
-                lines.append("  \(report.server): \(report.detail!)")
+            // A reason can name a path in the home folder, and with it the account name.
+            let home = Paths.home.path
+            for report in reports.values {
+                guard let detail = report.detail else { continue }
+                lines.append("  \(report.server): \(detail.replacingOccurrences(of: home, with: "~"))")
             }
         }
         lines.append("running: " + ServerKind.allCases.map { "\($0.rawValue) \(processes(of: $0).count)" }.joined(separator: ", "))
