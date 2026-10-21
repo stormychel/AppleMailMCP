@@ -33,18 +33,18 @@ import Testing
 @Suite struct ProcessParsing {
     let root = "/Users/m/.local/share/applemail"
     let ps = """
-      101   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
-      102   501 Tue Oct  7 09:01:02 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/calendar-server.ts
-      103   501 Tue Oct 21 07:26:46 2026     node src/server.ts
-      104   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.tsx
-      105   501 Tue Oct 21 07:26:46 2026     /usr/bin/vim /Users/m/.local/share/applemail/current/src/server.ts
-      106   501 Tue Oct 21 07:26:46 2026     tail -f /Users/m/.local/share/applemail/current/src/server.ts
-      107   502 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
-      108   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/20261021T052408Z-cc55600/src/reminders-server.ts
-      109   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/a/b/src/server.ts
-      110   501 Tue Oct 21 07:26:46 2026     node --max-old-space-size=512 /Users/m/.local/share/applemail/current/src/messages-server.ts
-      111   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts extra
-      112   501 Tue Oct 21 07:26:46 2026     node --eval=setInterval(()=>{},1000) /Users/m/.local/share/applemail/current/src/server.ts
+      101     1   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
+      102     1   501 Tue Oct  7 09:01:02 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/calendar-server.ts
+      103     1   501 Tue Oct 21 07:26:46 2026     node src/server.ts
+      104     1   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.tsx
+      105     1   501 Tue Oct 21 07:26:46 2026     /usr/bin/vim /Users/m/.local/share/applemail/current/src/server.ts
+      106     1   501 Tue Oct 21 07:26:46 2026     tail -f /Users/m/.local/share/applemail/current/src/server.ts
+      107     1   502 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
+      108     1   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/20261021T052408Z-cc55600/src/reminders-server.ts
+      109     1   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/a/b/src/server.ts
+      110     1   501 Tue Oct 21 07:26:46 2026     node --max-old-space-size=512 /Users/m/.local/share/applemail/current/src/messages-server.ts
+      111     1   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts extra
+      112     1   501 Tue Oct 21 07:26:46 2026     node --eval=setInterval(()=>{},1000) /Users/m/.local/share/applemail/current/src/server.ts
     """
 
     @Test func keepsOnlyThisUsersDeployedNodeServers() {
@@ -52,6 +52,18 @@ import Testing
         // 110 and 112 pass options to node, which may be running something else entirely.
         #expect(found.map(\.pid) == [101, 102, 108])
         #expect(found.map(\.kind) == [.mail, .calendar, .reminders])
+    }
+
+    @Test func marksServersStartedByTheGateway() {
+        let gateway = """
+          900     1   501 Tue Oct 21 07:00:00 2026     /opt/homebrew/bin/node --disable-warning=ExperimentalWarning /Users/m/Source/GrokBotMCP/src/gateway.ts
+          901   900   501 Tue Oct 21 07:00:01 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/server.ts
+          902   777   501 Tue Oct 21 07:00:01 2026     node /Users/m/.local/share/applemail/current/src/server.ts
+          777     1   501 Tue Oct 21 06:00:00 2026     /Applications/Claude.app/Contents/MacOS/claude
+        """
+        let found = ServerProcess.parse(gateway, uid: 501, deployRoot: root)
+        #expect(found.map(\.pid) == [901, 902])
+        #expect(found.map(\.viaGateway) == [true, false])
     }
 
     @Test func readsSingleDigitDaysPaddedWithSpaces() throws {

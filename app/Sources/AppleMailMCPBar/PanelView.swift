@@ -72,13 +72,21 @@ struct PanelView: View {
         Section(title: "Servers", accessory: model.needsRestart ? AnyView(restartButton) : nil) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(ServerKind.allCases) { kind in
+                    let all = model.processes(of: kind)
                     ServerTile(
                         kind: kind,
-                        running: model.processes(of: kind).count,
-                        stale: model.processes(of: kind).filter(model.isStale).count,
+                        running: all.filter { !$0.viaGateway }.count,
+                        viaGateway: all.filter(\.viaGateway).count,
+                        stale: all.filter(model.isStale).count,
                         switchChanged: model.pendingSwitchServers.contains(kind)
                     )
                 }
+            }
+            if model.gatewayStaleCount > 0 {
+                Label("GrokBotMCP's servers predate this release. Restart the gateway to update them.", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -275,6 +283,7 @@ private struct Section<Content: View>: View {
 private struct ServerTile: View {
     let kind: ServerKind
     let running: Int
+    var viaGateway = 0
     let stale: Int
     let switchChanged: Bool
 
@@ -284,7 +293,7 @@ private struct ServerTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(running == 0 ? Color.secondary.opacity(0.55) : dotColor))
+                .background(Circle().fill(running + viaGateway == 0 ? Color.secondary.opacity(0.55) : dotColor))
             VStack(alignment: .leading, spacing: 1) {
                 Text(kind.title).font(.callout.weight(.medium))
                 Text(status).font(.caption2).foregroundStyle(stale > 0 || switchChanged ? .orange : .secondary)
@@ -300,13 +309,16 @@ private struct ServerTile: View {
     private var dotColor: Color { stale > 0 || switchChanged ? .orange : .green }
 
     private var status: String {
+        if running == 0 && viaGateway > 0 { return "\(viaGateway) via GrokBotMCP" }
         if running == 0 { return "Idle" }
         if stale > 0 { return "\(stale) on old code" }
         if switchChanged { return "Switch changed" }
-        return running == 1 ? "1 running" : "\(running) running"
+        let own = running == 1 ? "1 running" : "\(running) running"
+        return viaGateway > 0 ? "\(own) · \(viaGateway) GrokBot" : own
     }
 
     private var help: String {
+        if running == 0 && viaGateway > 0 { return "Started by GrokBotMCP's gateway, which manages it. Restart here leaves it alone." }
         if running == 0 { return "Not running. Claude starts it when a session uses it." }
         if stale > 0 { return "Started before the current release. Restart to run the new code." }
         if switchChanged { return "Started before the config file changed. Restart to apply the switches." }
