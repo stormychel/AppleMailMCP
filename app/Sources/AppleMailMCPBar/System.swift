@@ -10,13 +10,19 @@ import Foundation
 /// The deployed release `current` points at, read from its directory name: `<UTC timestamp>-<short sha>`.
 struct Release: Equatable, Sendable {
     let sha: String
+    /// When `current` was switched to it. The name's timestamp is when the deploy started,
+    /// before its install and tests, and a rollback re-activates an older name; the
+    /// symlink's own modification time is the moment every new server starts on this release.
     let deployed: Date
 
     static func read() -> Release? {
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path) else {
             return nil
         }
-        return parse(name: URL(fileURLWithPath: target).lastPathComponent)
+        guard let release = parse(name: URL(fileURLWithPath: target).lastPathComponent) else { return nil }
+        // attributesOfItem does not follow a final symlink, so this is the link's own date.
+        let flipped = (try? FileManager.default.attributesOfItem(atPath: Paths.current.path))?[.modificationDate] as? Date
+        return Release(sha: release.sha, deployed: flipped ?? release.deployed)
     }
 
     static func parse(name: String) -> Release? {
