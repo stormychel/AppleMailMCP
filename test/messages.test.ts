@@ -6,9 +6,9 @@
 //
 
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { openIndex } from "../src/db.ts";
@@ -713,11 +713,20 @@ describe("read-only guarantees", () => {
   });
 
   it("refuses to let SQLite open the live store directly", () => {
-    const live = join(messagesRootForHome(homedir()), "chat.db");
-    assert.throws(
-      () => openIndex(live, homedir(), { isLive: () => true, label: "Messages" }),
-      /Refusing to let SQLite open the live Messages store|Database not found/,
-    );
+    // A home of its own: the real ~/Library/Messages may not exist, or may exist but be
+    // unreadable without Full Disk Access, as in a deploy started from the menu-bar app.
+    const home = mkdtempSync(join(tmpdir(), "applemailmcp-home-"));
+    try {
+      const live = join(messagesRootForHome(home), "chat.db");
+      mkdirSync(dirname(live), { recursive: true });
+      new DatabaseSync(live).close();
+      assert.throws(
+        () => openIndex(live, home, { isLive: () => true, label: "Messages" }),
+        /Refusing to let SQLite open the live Messages store/,
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("rejects a write through the read-only index", () => {
