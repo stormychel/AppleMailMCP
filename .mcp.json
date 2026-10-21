@@ -27,6 +27,13 @@
         "src/reminders-server.ts"
       ],
       "cwd": "/Users/michelstorms/Source/AppleMailMCP"
+    },
+    "applenotes": {
+      "command": "node",
+      "args": [
+        "src/notes-server.ts"
+      ],
+      "cwd": "/Users/michelstorms/Source/AppleMailMCP"
     }
   }
 }
