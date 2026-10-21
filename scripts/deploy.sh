@@ -229,6 +229,17 @@ git -C "$REPO" archive "$REF" | tar -x -C "$staging"
 say "installing production dependencies"
 ( cd "$staging" && npm ci --omit=dev --silent >/dev/null 2>&1 ) || die "npm ci failed"
 
+# The EventKit helper delete_event needs (#42). Only that one tool depends on
+# it, and it is gated off by default, so a failed build warns rather than
+# holding back a release of everything else.
+if command -v swiftc >/dev/null 2>&1; then
+  say "building the calendar delete helper"
+  "$staging/helpers/calendar-delete/build.sh" >/dev/null 2>&1 \
+    || printf 'deploy: warning: the calendar delete helper did not build; delete_event will refuse until it does\n' >&2
+else
+  printf 'deploy: warning: no swiftc, so the calendar delete helper was not built\n' >&2
+fi
+
 if [ "$SKIP_TESTS" -eq 0 ]; then
   say "running tests against the staged copy"
   test_log="$ROOT/.tests-$$.log"
@@ -259,7 +270,7 @@ async function toolsOf(script) {
     args: [script],
     // The gate is read at registration time, so an operator env that happens to
     // enable writes must not change what a release is verified to expose.
-    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "", APPLEMAIL_ENABLE_COMPOSE: "" },
+    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLECAL_ENABLE_DELETE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "", APPLEMAIL_ENABLE_COMPOSE: "" },
   });
   const client = new Client({ name: "deploy-smoke", version: "0" });
   await client.connect(transport);

@@ -7,7 +7,7 @@ Despite the name, this is **one repo holding four servers** — Mail is only the
 | Server | MCP name | Server entry | CLI entry | Writes |
 |---|---|---|---|---|
 | Mail | `applemail` | `src/server.ts` | `src/cli.ts` | `flag_message`, `mark_read`, `mark_junk`, `move_to_mailbox`, `move_to_trash`, behind `APPLEMAIL_ENABLE_WRITE=1`; `compose_draft` behind `APPLEMAIL_ENABLE_COMPOSE=1` |
-| Calendar | `applecalendar` | `src/calendar-server.ts` | `src/calendar-cli.ts` | `create_event`, behind `APPLECAL_ENABLE_WRITE=1` |
+| Calendar | `applecalendar` | `src/calendar-server.ts` | `src/calendar-cli.ts` | `create_event`, behind `APPLECAL_ENABLE_WRITE=1`; `delete_event`, behind `APPLECAL_ENABLE_DELETE=1` |
 | Messages | `applemessages` | `src/messages-server.ts` | `src/messages-cli.ts` | none — no write path exists, not even gated |
 | Reminders | `applereminders` | `src/reminders-server.ts` | `src/reminders-cli.ts` | `create_reminder`, behind `APPLEREM_ENABLE_WRITE=1` |
 
@@ -208,6 +208,18 @@ Non-repeating events outside the window are still found, straight from `Calendar
 - **A title matching two calendars is refused**, not resolved to whichever sorts first — titles are not unique across accounts. Pass `calendarId` (the uuid from `list_calendars`) instead — one or the other, never both.
 - First use prompts for Automation access to Calendar; a denial comes back as an instruction to grant it, not as `-1743`.
 
+### Deleting
+
+`delete_event` (#42) is the first verb in this repo that removes something, and it has **no undo**: Calendar keeps no trash for events, and the deletion syncs to iCloud and every device on the account. Calendar.app's scripting dictionary has no `delete` command at all (eight commands on macOS 26.6: `create calendar`, `GetURL`, `make`, `reload calendars`, `save`, `show`, `switch view`, `view calendar`), so it goes through EventKit, in a small Swift helper under `helpers/calendar-delete/`.
+
+- **Its own switch**, `APPLECAL_ENABLE_DELETE=1`. `APPLECAL_ENABLE_WRITE` does not enable it, and it does not enable `create_event`.
+- **Named by uid only**: the `uid` that `get_event` and `search_events` return, which is EventKit's `calendarItemIdentifier`. Never a title or a date range. A uid two rows share is refused.
+- **A repeating event needs `span`, with no default**: `occurrence` (one, plus `occurrence`, its start as `search_events` prints it), `future` (that one and every later one), or `series`. A span on a one-off event is refused. A single changed occurrence is deleted through its series' uid, not its own.
+- **A meeting with attendees that you organise is refused**, as is one whose organiser is unknown: deleting it sends everyone a cancellation.
+- **Checked twice.** The read path refuses first, so a dry run refuses what a real run would. The helper then looks the event up in EventKit and deletes nothing unless its title and start still match what the index said.
+- **`dryRun`** returns exactly what would be handed to the helper and does not contact EventKit.
+- **Setup.** `helpers/calendar-delete/build.sh` builds the helper with its `Info.plist` (carrying `NSCalendarsFullAccessUsageDescription`) embedded, and ad-hoc signs it; `scripts/deploy.sh` does this for each release when `swiftc` is present. The first real delete asks for **Full Access** to Calendars. The prompt is attributed to the app that spawned the server (Terminal, Claude Code, Claude Desktop), and the grant is kept under System Settings → Privacy & Security → Calendars. `APPLECAL_DELETE_HELPER` points at a helper built elsewhere.
+
 ### CLI
 
 ```sh
@@ -229,6 +241,7 @@ node src/calendar-cli.ts mcp        # stdio MCP server
 | `search_events` | `title`, `notes`, `calendar`, `from`, `to`, `limit` (default 20, cap 50). A bare date means that whole day in local time; the same date for both is a single day |
 | `get_event` | `id` — notes, location, organizer, attendees, recurrence, alarms. A hidden item is returned marked `hidden`, not denied |
 | `create_event` | `calendar` or `calendarId`, `title`, `start`, `end`, `allDay`, `location`, `notes`, `url`, `alarmMinutesBefore`, `dryRun` — **only when `APPLECAL_ENABLE_WRITE=1`** |
+| `delete_event` | `uid`, `span` (`occurrence` / `future` / `series`, required for a repeating event), `occurrence`, `dryRun` — **only when `APPLECAL_ENABLE_DELETE=1`**. No undo |
 
 `search_events` reports `occurrenceWindow` on every call, so the caller can always see the range repeats are expanded over.
 
@@ -535,7 +548,7 @@ Output is bounded — result counts capped, bodies sliced with an explicit conti
 
 Messages adds no write verb to reason about: the server registers four read-only tools and there is no gated fifth. Reminders registers three read-only tools, plus `create_reminder` only when `APPLEREM_ENABLE_WRITE=1`; like `create_event` it never touches SQLite and only ever adds.
 
-Calendar's one write verb is outside these layers by construction: it never touches SQLite, it is unregistered unless `APPLECAL_ENABLE_WRITE=1`, it only ever adds an event (nothing existing is modified or deleted), and it cannot invite anyone.
+Calendar's write verbs are outside these layers by construction: neither touches SQLite. `create_event` is unregistered unless `APPLECAL_ENABLE_WRITE=1`, only ever adds an event, and cannot invite anyone. `delete_event` is unregistered unless `APPLECAL_ENABLE_DELETE=1`, is annotated `destructiveHint: true`, and is described under *Deleting* above.
 
 ## Known limitations
 
@@ -544,7 +557,7 @@ Calendar's one write verb is outside these layers by construction: it never touc
 - **Attachments are still decoded to be measured.** `get_message` streams the message and lets each attachment go as it is counted, so memory no longer grows with it (a 23 MB message with four photos went from 294 MB peak to about 125 MB, of which Node itself is about 100 MB). The bytes are still read and base64-decoded, though, so a very large message still costs time.
 - **Exchange is untested.** `ews_folders` is empty on the development machine, so EWS paths are out of scope.
 - **Repeating calendar events outside the occurrence cache window are not expanded.** The window is reported on every search and the gap is called out in `notes`; expanding `Recurrence` + `ExceptionDate` ourselves is the open follow-up.
-- **`create_event` cannot invite attendees**, set a recurrence, or modify or delete an existing event.
+- **`create_event` cannot invite attendees**, set a recurrence, or modify an existing event. Deleting one is `delete_event`'s job.
 - **Times inside a daylight-saving transition are refused**, not guessed: a time the clocks skip does not exist, and one they repeat cannot be said unambiguously through AppleScript's wall-clock components. Sub-hour shifts (Lord Howe Island) are detected too.
 - **`create_event` works to the minute.** A start carrying non-zero seconds is refused rather than quietly rounded.
 - **Reminders: hashtags, recurrence rules and alarms are not surfaced.** They live in `ZREMCDOBJECT` behind numbered Core Data columns (`ZREMINDER3`, `ZREMINDER4`, …) whose names depend on the model version, and mapping them needs its own verification.
