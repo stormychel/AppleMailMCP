@@ -31,6 +31,7 @@ struct PanelView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     servers
+                    if !model.registrations.isEmpty { claude }
                     switches
                     updates
                     permissions
@@ -113,6 +114,48 @@ struct PanelView: View {
             .buttonStyle(.borderless)
             .font(.caption.weight(.medium))
             .help("Stop servers running old code or old switches. Claude starts them again on next use.")
+    }
+
+    // MARK: Claude
+
+    private var claude: some View {
+        Section(title: "Claude") {
+            ForEach(Registrations.Host.allCases.filter { model.registrations[$0] != nil }) { host in
+                let states = model.registrations[host] ?? [:]
+                let missing = model.missing(on: host)
+                let elsewhere = ServerKind.allCases.compactMap { kind -> (ServerKind, String)? in
+                    if case .elsewhere(let command) = states[kind] { return (kind, command) }
+                    return nil
+                }
+                Row(
+                    symbol: host == .code ? "terminal.fill" : "macwindow",
+                    tint: missing.isEmpty && elsewhere.isEmpty ? .green : .orange,
+                    title: host.title
+                ) {
+                    if missing.isEmpty {
+                        Text(elsewhere.isEmpty ? "All registered" : "Registered").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(missing.count == ServerKind.allCases.count ? "None registered" : "\(missing.map(\.title).formatted(.list(type: .and))) missing")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Button("Register") { model.register(on: host) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(model.registering || model.release == nil)
+                            .help("Add \(missing.map(\.title).formatted(.list(type: .and))) to \(host.title), running the deployed copy.")
+                    }
+                }
+                ForEach(elsewhere, id: \.0) { kind, command in
+                    Label("\(kind.title) runs \(command)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help("Registered under \(kind.registrationName) but not pointed at the deployed copy. Left as it is.")
+                }
+            }
+        }
     }
 
     // MARK: Switches

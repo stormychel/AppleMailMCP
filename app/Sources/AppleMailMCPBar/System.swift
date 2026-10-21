@@ -266,6 +266,196 @@ enum RegistrationOverrides {
     }
 }
 
+/// Which servers each Claude host runs from the deployed copy, and adding the missing ones (#94).
+enum Registrations {
+    enum Host: String, CaseIterable, Identifiable, Sendable {
+        case code, desktop
+
+        var id: String { rawValue }
+        var title: String { self == .code ? "Claude Code" : "Claude Desktop" }
+    }
+
+    enum State: Equatable, Sendable {
+        /// Runs the deployed copy, through `current`.
+        case current
+        /// Registered under the server's name but running something else, a working tree
+        /// say. Reported, never replaced: it is someone's deliberate choice.
+        case elsewhere(String)
+        case missing
+    }
+
+    /// Every server as each installed host has it. A host that is not installed is left out.
+    static func scan() -> [Host: [ServerKind: State]] {
+        var found: [Host: [ServerKind: State]] = [:]
+        let current = Paths.current.path
+        // Claude Code keeps user-scope servers at the top of ~/.claude.json, where
+        // `claude mcp add -s user` puts them and deploy.sh --status reads them.
+        if let root = json(Paths.claudeCode) {
+            found[.code] = states(root["mcpServers"], current: current)
+        } else if claudeCLI() != nil {
+            found[.code] = states(nil, current: current)
+        }
+        if let root = json(Paths.claudeDesktop) {
+            found[.desktop] = states(root["mcpServers"], current: current)
+        } else if FileManager.default.fileExists(atPath: "/Applications/Claude.app") {
+            found[.desktop] = states(nil, current: current)
+        }
+        return found
+    }
+
+    static func states(_ servers: Any?, current: String) -> [ServerKind: State] {
+        let servers = servers as? [String: Any] ?? [:]
+        var states: [ServerKind: State] = [:]
+        for kind in ServerKind.allCases {
+            guard let entry = servers[kind.registrationName] else {
+                states[kind] = .missing
+                continue
+            }
+            // Present but malformed is not missing: Register would leave it, and so must the panel.
+            guard let server = entry as? [String: Any] else {
+                states[kind] = .elsewhere("an entry that is not a server")
+                continue
+            }
+            let command = server["command"] as? String ?? "?"
+            let args = server["args"] as? [String] ?? []
+            states[kind] = URL(fileURLWithPath: command).lastPathComponent == "node" && args == ["\(current)/\(kind.script)"]
+                ? .current
+                : .elsewhere(([command] + args).joined(separator: " "))
+        }
+        return states
+    }
+
+    static func register(_ kinds: [ServerKind], on host: Host) throws {
+        switch host {
+        case .code: try registerInCode(kinds)
+        case .desktop: try registerInDesktop(kinds)
+        }
+    }
+
+    /// Through Claude Code's own CLI rather than by editing ~/.claude.json, which every
+    /// running session rewrites. The same command deploy.sh --register prints.
+    private static func registerInCode(_ kinds: [ServerKind]) throws {
+        guard let claude = claudeCLI() else { throw RegistrationError.noClaude }
+        for kind in kinds {
+            let script = "\(Paths.current.path)/\(kind.script)"
+            let (ok, output) = try runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", "node", script])
+            guard ok else { throw RegistrationError.failed(kind.title, output) }
+        }
+    }
+
+    /// Claude Desktop has no CLI; its config file is the documented way in. It starts servers
+    /// with launchd's PATH, which has no Homebrew, so node is given by its full path.
+    private static func registerInDesktop(_ kinds: [ServerKind]) throws {
+        guard let node = nodePath() else { throw RegistrationError.noNode }
+        let url = Paths.claudeDesktop
+        // Desktop rewrites this file itself. The bytes read are compared again just before
+        // replacing it, and a change in between starts the edit over from the new contents.
+        for _ in 0..<3 {
+            let original = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+            var root: [String: Any] = [:]
+            // As with the switch file: a file that exists but cannot be parsed is left alone.
+            if let original {
+                guard let parsed = try? JSONSerialization.jsonObject(with: original) as? [String: Any],
+                      parsed["mcpServers"] == nil || parsed["mcpServers"] is [String: Any]
+                else {
+                    throw RegistrationError.unreadable(url.lastPathComponent)
+                }
+                root = parsed
+            }
+            var servers = root["mcpServers"] as? [String: Any] ?? [:]
+            for kind in kinds where servers[kind.registrationName] == nil {
+                servers[kind.registrationName] = ["command": node, "args": ["\(Paths.current.path)/\(kind.script)"]]
+            }
+            root["mcpServers"] = servers
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            let now = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+            guard now == original else { continue }
+            let permissions = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (data + Data("\n".utf8)).write(to: url, options: .atomic)
+            // An atomic write is a new file with default permissions; keep the old ones.
+            if let permissions {
+                try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+            }
+            return
+        }
+        throw RegistrationError.busy(url.lastPathComponent)
+    }
+
+    static func claudeCLI() -> String? {
+        let home = Paths.home.path
+        return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static func nodePath() -> String? {
+        ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    enum RegistrationError: LocalizedError {
+        case noClaude, noNode, timedOut
+        case unreadable(String), busy(String)
+        case failed(String, String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noClaude: "Claude Code's claude command wasn't found in ~/.local/bin, /opt/homebrew/bin or /usr/local/bin."
+            case .noNode: "node wasn't found in /opt/homebrew/bin or /usr/local/bin."
+            case .timedOut: "claude mcp add didn't finish within 30 seconds, so it was stopped."
+            case .unreadable(let name): "\(name) is not a JSON object with an mcpServers object, so it was left alone."
+            case .busy(let name): "\(name) kept changing while it was being edited. Try again."
+            case .failed(let server, let output):
+                "Couldn't register \(server): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+            }
+        }
+    }
+
+    private static func json(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Runs a tool, returning whether it succeeded and what it printed on either stream. Output
+    /// goes to a file rather than a pipe, whose EOF a lingering child could withhold, and a
+    /// tool that runs past the limit is stopped, so a stuck CLI cannot wedge Register.
+    private static func runReporting(_ tool: String, _ arguments: [String], limit: TimeInterval = 30) throws -> (Bool, String) {
+        let log = FileManager.default.temporaryDirectory.appending(path: "applemailmcp-register-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        guard FileManager.default.createFile(atPath: log.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: log)
+        else { return (false, "couldn't create \(log.path)") }
+        defer { try? handle.close() }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.environment = toolEnvironment()
+        process.currentDirectoryURL = Paths.home
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = handle
+        process.standardError = handle
+        do {
+            try process.run()
+        } catch {
+            return (false, error.localizedDescription)
+        }
+        let deadline = Date().addingTimeInterval(limit)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if process.isRunning {
+            // SIGTERM, then SIGKILL for one that ignores it, and reaped either way: nothing
+            // may go on editing registrations after the panel has said it was stopped.
+            process.terminate()
+            let grace = Date().addingTimeInterval(2)
+            while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.1) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+            throw RegistrationError.timedOut
+        }
+        return (process.terminationStatus == 0, (try? String(contentsOf: log, encoding: .utf8)) ?? "")
+    }
+}
+
 /// Where deploy output is kept, and how a failure is read out of it (#84).
 enum DeployLog {
     static let directory = Paths.home.appending(path: "Library/Logs/AppleMailMCP")
