@@ -7,22 +7,35 @@
 
 import Foundation
 
-/// The deployed release `current` points at, read from its directory name: `<UTC timestamp>-<short sha>`.
+/// The release `current` points at: a deploy.sh release, named `<UTC timestamp>-<short sha>`,
+/// or the servers bundled in this app, which carry a release.json instead (#98).
 struct Release: Equatable, Sendable {
     let sha: String
     /// When `current` was switched to it. The name's timestamp is when the deploy started,
     /// before its install and tests, and a rollback re-activates an older name; the
     /// symlink's own modification time is the moment every new server starts on this release.
     let deployed: Date
+    var bundled = false
 
-    static func read() -> Release? {
-        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path) else {
+    static func read(link: URL = Paths.current) -> Release? {
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path) else {
             return nil
         }
-        guard let release = parse(name: URL(fileURLWithPath: target).lastPathComponent) else { return nil }
         // attributesOfItem does not follow a final symlink, so this is the link's own date.
-        let flipped = (try? FileManager.default.attributesOfItem(atPath: Paths.current.path))?[.modificationDate] as? Date
-        return Release(sha: release.sha, deployed: flipped ?? release.deployed)
+        let flipped = (try? FileManager.default.attributesOfItem(atPath: link.path))?[.modificationDate] as? Date
+        if let release = parse(name: URL(fileURLWithPath: target).lastPathComponent) {
+            return Release(sha: release.sha, deployed: flipped ?? release.deployed)
+        }
+        guard let sha = bundledSHA(in: URL(fileURLWithPath: target)), let flipped else { return nil }
+        return Release(sha: sha, deployed: flipped, bundled: true)
+    }
+
+    /// The commit a bundled server was built from, written by bundle-server.sh.
+    static func bundledSHA(in server: URL) -> String? {
+        guard let data = try? Data(contentsOf: server.appending(path: "release.json")),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return root["sha"] as? String
     }
 
     static func parse(name: String) -> Release? {
@@ -112,6 +125,93 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
         formatter.dateFormat = "EEE MMM d HH:mm:ss yyyy"
         return formatter
     }()
+}
+
+/// Where the servers Claude runs come from (#98): the copy inside this app, which is what a
+/// buyer has, or deploy.sh releases from a checkout, for development. Either way Claude's
+/// registrations name `current`, so switching is one symlink and never a re-registration.
+enum ServerSource: String, Sendable {
+    case bundled, checkout
+
+    static let key = "serverSource"
+    /// What `current` was last pointed at for the bundled copy, so an app update re-points it.
+    static let stampKey = "bundledServerStamp"
+
+    /// The setting if one was made. Otherwise a Mac that already has deploy.sh releases
+    /// keeps them, and every other Mac uses the app's own copy.
+    static func current(defaults: UserDefaults = .standard) -> ServerSource {
+        guard Paths.bundledServer != nil else { return .checkout }
+        if let raw = defaults.string(forKey: key), let source = ServerSource(rawValue: raw) { return source }
+        return newestRelease() == nil ? .bundled : .checkout
+    }
+
+    static func newestRelease(in releases: URL = Paths.releases) -> URL? {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: releases.path)) ?? []
+        return names.filter { Release.parse(name: $0) != nil }.sorted().last.map { releases.appending(path: $0) }
+    }
+
+    /// Points `current` at the bundled copy when that is the source and it is not already
+    /// pointed there for this build. A Sparkle update replaces the app in place, so the
+    /// target path stays the same while its contents change: re-pointing gives the link a
+    /// new date, which is how running servers on the old code are noticed.
+    static func activateBundled(defaults: UserDefaults = .standard) throws {
+        guard current(defaults: defaults) == .bundled, let server = Paths.bundledServer else { return }
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        let stamp = "\(server.path)#\(build)#\(Release.bundledSHA(in: server) ?? "")"
+        let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path)
+        guard target != server.path || defaults.string(forKey: stampKey) != stamp else { return }
+        try point(Paths.current, at: server)
+        defaults.set(stamp, forKey: stampKey)
+    }
+
+    /// Switches source and points `current` to match. Checkout goes to the newest deploy.sh release.
+    static func select(_ source: ServerSource, defaults: UserDefaults = .standard) throws {
+        switch source {
+        case .bundled:
+            guard Paths.bundledServer != nil else { throw SourceError.noBundle }
+            defaults.set(source.rawValue, forKey: key)
+            defaults.removeObject(forKey: stampKey)
+            try activateBundled(defaults: defaults)
+        case .checkout:
+            guard let release = newestRelease() else { throw SourceError.noReleases }
+            try point(Paths.current, at: release)
+            defaults.set(source.rawValue, forKey: key)
+        }
+    }
+
+    /// Replaces the link in one rename, as deploy.sh does, so a server starting meanwhile
+    /// sees the old target or the new one and never no link. Something at the link's path
+    /// that is not a link is left alone.
+    static func point(_ link: URL, at target: URL) throws {
+        let fm = FileManager.default
+        if let attributes = try? fm.attributesOfItem(atPath: link.path), attributes[.type] as? FileAttributeType != .typeSymbolicLink {
+            throw SourceError.notALink(link.path)
+        }
+        try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let temporary = link.deletingLastPathComponent().appending(path: ".current.app-\(getpid()).tmp")
+        try? fm.removeItem(at: temporary)
+        try fm.createSymbolicLink(atPath: temporary.path, withDestinationPath: target.path)
+        guard rename(temporary.path, link.path) == 0 else {
+            let code = errno
+            try? fm.removeItem(at: temporary)
+            throw SourceError.renameFailed(String(cString: strerror(code)))
+        }
+    }
+
+    enum SourceError: LocalizedError {
+        case noBundle, noReleases
+        case notALink(String)
+        case renameFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .noBundle: "This copy of the app was built without its servers."
+            case .noReleases: "There are no deploy.sh releases to switch to. Deploy from the checkout first."
+            case .notALink(let path): "\(path) is not a symlink, so it was left alone."
+            case .renameFailed(let why): "Couldn't switch the servers: \(why)"
+            }
+        }
+    }
 }
 
 /// The shared switch file (#80). Other keys in it are kept as they are.
@@ -336,9 +436,10 @@ enum Registrations {
     /// running session rewrites. The same command deploy.sh --register prints.
     private static func registerInCode(_ kinds: [ServerKind]) throws {
         guard let claude = claudeCLI() else { throw RegistrationError.noClaude }
+        let node = bundledNode() ?? "node"
         for kind in kinds {
             let script = "\(Paths.current.path)/\(kind.script)"
-            let (ok, output) = try runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", "node", script])
+            let (ok, output) = try runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", node, script])
             guard ok else { throw RegistrationError.failed(kind.title, output) }
         }
     }
@@ -346,7 +447,7 @@ enum Registrations {
     /// Claude Desktop has no CLI; its config file is the documented way in. It starts servers
     /// with launchd's PATH, which has no Homebrew, so node is given by its full path.
     private static func registerInDesktop(_ kinds: [ServerKind]) throws {
-        guard let node = nodePath() else { throw RegistrationError.noNode }
+        guard let node = bundledNode() ?? nodePath() else { throw RegistrationError.noNode }
         let url = Paths.claudeDesktop
         // Desktop rewrites this file itself. The bytes read are compared again just before
         // replacing it, and a change in between starts the edit over from the new contents.
@@ -386,6 +487,13 @@ enum Registrations {
         let home = Paths.home.path
         return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// The Node shipped with the servers, through `current`, so the path a registration
+    /// names stays valid across app updates and survives the app being moved.
+    static func bundledNode() -> String? {
+        let node = Paths.current.appending(path: "bin/node").path
+        return FileManager.default.isExecutableFile(atPath: node) ? node : nil
     }
 
     static func nodePath() -> String? {

@@ -192,3 +192,38 @@ import Testing
         #expect(ServerKind.notes.registrationName == "applenotes")
     }
 }
+
+@Suite struct BundledServer {
+    let root: URL = {
+        let url = FileManager.default.temporaryDirectory.appending(path: "amm-bundled-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    @Test func aBundledTargetIsReadFromItsReleaseFile() throws {
+        let server = root.appending(path: "AppleMailMCP.app/Contents/Resources/server")
+        try FileManager.default.createDirectory(at: server, withIntermediateDirectories: true)
+        try Data(#"{"sha": "abc1234", "node": "24.22.1"}"#.utf8).write(to: server.appending(path: "release.json"))
+        let link = root.appending(path: "current")
+        try ServerSource.point(link, at: server)
+        let release = try #require(Release.read(link: link))
+        #expect(release.sha == "abc1234")
+        #expect(release.bundled)
+    }
+
+    @Test func pointingReplacesALinkButNeverADirectory() throws {
+        let a = root.appending(path: "releases/20261021T080000Z-aaaaaaa")
+        let b = root.appending(path: "releases/20261021T090000Z-bbbbbbb")
+        for dir in [a, b] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let link = root.appending(path: "current")
+        try ServerSource.point(link, at: a)
+        try ServerSource.point(link, at: b)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == b.path)
+        #expect(Release.read(link: link)?.sha == "bbbbbbb")
+        #expect(ServerSource.newestRelease(in: root.appending(path: "releases")) == b)
+
+        let real = root.appending(path: "real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        #expect(throws: ServerSource.SourceError.self) { try ServerSource.point(real, at: a) }
+    }
+}

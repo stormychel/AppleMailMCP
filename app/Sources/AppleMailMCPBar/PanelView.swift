@@ -203,38 +203,54 @@ struct PanelView: View {
 
     private var updates: some View {
         Section(title: "Updates") {
-            Row(symbol: "shippingbox.fill", tint: updateTint, title: "Servers") {
-                HStack(spacing: 8) {
-                    if model.deploying || model.checkingUpdate {
-                        ProgressView().controlSize(.small)
+            if model.source == .bundled {
+                Row(symbol: "shippingbox.fill", tint: .green, title: "Servers") {
+                    Text("Included with this app").font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Row(symbol: "shippingbox.fill", tint: updateTint, title: "Servers") {
+                    HStack(spacing: 8) {
+                        if model.deploying || model.checkingUpdate {
+                            ProgressView().controlSize(.small)
+                        }
+                        switch model.update {
+                        case .behind(let count) where !model.deploying:
+                            Text(count == 1 ? "1 change on main" : "\(count) changes on main").font(.caption).foregroundStyle(.secondary)
+                            Button("Deploy") { model.deploy() }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        case .upToDate where !model.deploying:
+                            Text("Up to date").font(.caption).foregroundStyle(.secondary)
+                        case .unknown(let why) where !model.deploying:
+                            Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        default:
+                            EmptyView()
+                        }
                     }
-                    switch model.update {
-                    case .behind(let count) where !model.deploying:
-                        Text(count == 1 ? "1 change on main" : "\(count) changes on main").font(.caption).foregroundStyle(.secondary)
-                        Button("Deploy") { model.deploy() }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                    case .upToDate where !model.deploying:
-                        Text("Up to date").font(.caption).foregroundStyle(.secondary)
-                    case .unknown(let why) where !model.deploying:
-                        Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    default:
-                        EmptyView()
+                }
+                if let line = model.deployLine {
+                    Text(line)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(5)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.deployLog != nil, !model.deploying {
+                        Button("Show log", systemImage: "doc.text.magnifyingglass") { model.showDeployLog() }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
                     }
                 }
             }
-            if let line = model.deployLine {
-                Text(line)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(5)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                if model.deployLog != nil, !model.deploying {
-                    Button("Show log", systemImage: "doc.text.magnifyingglass") { model.showDeployLog() }
-                        .buttonStyle(.borderless)
-                        .font(.caption)
+            if model.canUseCheckout {
+                Toggle(isOn: Binding(
+                    get: { model.source == .checkout },
+                    set: { model.setSource($0 ? .checkout : .bundled) }
+                )) {
+                    Text("Developer: run servers from the checkout").font(.caption)
                 }
+                .toggleStyle(.checkbox)
+                .help("Use deploy.sh releases from \(model.repo.path) instead of the servers bundled with this app.")
             }
             if let updater {
                 Row(symbol: "app.badge.fill", tint: .accentColor, title: "This app") {
