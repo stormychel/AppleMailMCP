@@ -100,12 +100,16 @@ struct PanelView: View {
     }
 
     private var releaseLine: String {
-        guard let release = model.release else { return "Servers not deployed" }
+        guard let release = model.release else { return "Servers not installed" }
+        // A buyer's servers come with the app: no commit to show, only when they last changed.
+        if release.bundled {
+            return "Servers included · updated \(release.deployed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
+        }
         return "Servers \(release.sha) · \(release.deployed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
     }
 
     private var overall: StatusBadge.State {
-        if model.release == nil { return .off("Not deployed") }
+        if model.release == nil { return .off("Not installed") }
         if model.needsRestart { return .attention("Restart needed") }
         if case .behind = model.update { return .attention("Server update") }
         return .ok("Current")
@@ -260,7 +264,9 @@ struct PanelView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            Text("These are the config file's values. A switch also set in a Claude registration's env uses that instead. Servers pick up a change when they restart.")
+            Text(model.overrides.isEmpty
+                ? "Servers pick up a change when they restart."
+                : "These are the config file's values. A switch also set in a Claude registration's env uses that instead. Servers pick up a change when they restart.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -376,10 +382,23 @@ struct PanelView: View {
             .toggleStyle(.checkbox)
             .help(model.loginNeedsApproval ? "Waiting for approval under Login Items in System Settings" : "Start AppleMailMCP when you log in")
             Spacer()
-            Button("Setup", systemImage: "wand.and.stars") {
-                openWindow(id: "setup")
-                NSApp.activate()
+            Menu {
+                Button("Setup…") {
+                    openWindow(id: "setup")
+                    NSApp.activate()
+                }
+                Button("Getting Started") { model.openHelp() }
+                Button("Copy Diagnostics") { model.copyDiagnostics() }
+                Divider()
+                Button("About AppleMailMCP") { model.showAbout() }
+                Button("License Agreement") { model.openDocument("EULA") }
+                Button("Privacy") { model.openDocument("Privacy") }
+            } label: {
+                Label("More", systemImage: "ellipsis.circle").font(.caption)
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()

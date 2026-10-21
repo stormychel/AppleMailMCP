@@ -292,3 +292,23 @@ import Testing
         #expect(License.fingerprint(" K ") == License.fingerprint("K"))
     }
 }
+
+@Suite struct Diagnostics {
+    @MainActor @Test func coversSetupAndCarriesNoKey() {
+        let suite = "diag-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = Model(defaults: defaults)
+        model.registrations = [.code: [.mail: .current, .notes: .missing]]
+        model.health = [Health.Report(server: "messages", host: "Claude", state: "denied", detail: nil, at: "2026-10-21T10:00:00.000Z")]
+        let text = model.diagnostics()
+        #expect(text.contains("Claude Code: mail ok"))
+        #expect(text.contains("notes missing"))
+        #expect(text.contains("access via Claude: messages denied"))
+        #expect(text.contains("Claude Desktop: not found"))
+        model.health = [Health.Report(server: "notes", host: "iTerm", state: "unavailable", detail: "Notes store not found at \(Paths.home.path)/Library/Group Containers", at: "2026-10-21T10:00:00.000Z")]
+        let redacted = model.diagnostics()
+        #expect(redacted.contains("~/Library/Group Containers"))
+        #expect(!redacted.contains(Paths.home.path))
+    }
+}

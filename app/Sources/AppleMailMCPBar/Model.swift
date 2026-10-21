@@ -418,6 +418,91 @@ final class Model {
         NSWorkspace.shared.open(deployLog)
     }
 
+    // MARK: Help
+
+    /// The getting-started page, and where About links to.
+    static let helpURL = URL(string: "https://michelstorms.com/applemailmcp/")!
+
+    func openHelp() { NSWorkspace.shared.open(Model.helpURL) }
+
+    /// The bundled agreement or privacy note, opened in the default text viewer.
+    func openDocument(_ name: String) {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "txt") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func showAbout() {
+        let status: String = switch licenseStatus {
+        case .notRequired: "Developer build"
+        case .unlicensed: "Not activated"
+        case .active: "Activated"
+        case .lapsed: "License not checked for a month"
+        case .revoked(let reason): reason
+        }
+        let credits = NSMutableAttributedString(
+            string: "\(status)\nServers \(release?.sha ?? "not installed")\n\nEverything stays on this Mac.\n",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+        )
+        credits.append(NSAttributedString(string: "Getting started", attributes: [.link: Model.helpURL, .font: NSFont.systemFont(ofSize: 11)]))
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        credits.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: credits.length))
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    }
+
+    /// Everything support needs to see what is set up, and nothing a person wrote: no
+    /// mail, messages or notes, no license key, no paths beyond the app's own.
+    func diagnostics() -> String {
+        var lines: [String] = []
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        lines.append("AppleMailMCP \(appVersion) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+        lines.append("macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion)")
+        lines.append("servers: \(release.map { "\($0.sha), \($0.bundled ? "bundled" : "deploy.sh release")" } ?? "not installed"), source \(source.rawValue)")
+        let license: String = switch licenseStatus {
+        case .notRequired: "not required"
+        case .unlicensed: "not activated"
+        case .active: "active"
+        case .lapsed: "lapsed"
+        case .revoked: "revoked"
+        }
+        lines.append("license: \(license)")
+        for host in Registrations.Host.allCases {
+            guard let states = registrations[host] else {
+                lines.append("\(host.title): not found")
+                continue
+            }
+            let parts = ServerKind.allCases.map { kind -> String in
+                switch states[kind] {
+                case .current: "\(kind.rawValue) ok"
+                case .elsewhere: "\(kind.rawValue) elsewhere"
+                case .missing, nil: "\(kind.rawValue) missing"
+                }
+            }
+            lines.append("\(host.title): \(parts.joined(separator: ", "))")
+        }
+        for (host, reports) in Health.byHost(health) {
+            let parts = ServerKind.allCases.compactMap { kind in reports[kind].map { "\(kind.rawValue) \($0.state)" } }
+            lines.append("access via \(host): \(parts.joined(separator: ", "))")
+            // A reason can name a path in the home folder, and with it the account name.
+            let home = Paths.home.path
+            for report in reports.values {
+                guard let detail = report.detail else { continue }
+                lines.append("  \(report.server): \(detail.replacingOccurrences(of: home, with: "~"))")
+            }
+        }
+        lines.append("running: " + ServerKind.allCases.map { "\($0.rawValue) \(processes(of: $0).count)" }.joined(separator: ", "))
+        lines.append("switches on: " + (SwitchDef.all.filter(isOn).map(\.name).joined(separator: ", ").nilIfEmpty ?? "none"))
+        if let configProblem { lines.append("config: \(configProblem)") }
+        return lines.joined(separator: "\n")
+    }
+
+    func copyDiagnostics() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnostics(), forType: .string)
+        message = "Diagnostics copied. Paste them into your email to support."
+    }
+
     // MARK: Elsewhere
 
     func openPrivacyPane(_ anchor: String) {

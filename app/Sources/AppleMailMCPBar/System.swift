@@ -690,3 +690,7 @@ enum DeployLog {
         return ([String(lines[at].dropFirst("deploy: ".count))] + detail).joined(separator: "\n")
     }
 }
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

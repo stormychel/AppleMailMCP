@@ -8,6 +8,8 @@
 	<string>AppleMailMCP</string>
 	<key>CFBundleExecutable</key>
 	<string>AppleMailMCPBar</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.stormychel.applemailmcp</string>
 	<key>CFBundleInfoDictionaryVersion</key>
