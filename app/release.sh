@@ -23,7 +23,8 @@
 #  Needs: the Developer ID certificate, the "notary-profile" notarytool keychain
 #  profile (AMM_NOTARY_PROFILE), the "applemailmcp" Sparkle EdDSA key in the login
 #  keychain (AMM_SPARKLE_ACCOUNT), and a checkout of stormychel.github.io on its
-#  publishing branch (AMM_SITE_REPO, AMM_SITE_BRANCH).
+#  publishing branch (AMM_SITE_REPO, AMM_SITE_BRANCH). The feed's history is read from
+#  that checkout, so even --test needs it present.
 #
 set -euo pipefail
 
@@ -55,23 +56,32 @@ feed_in_plist="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$here/Info.plist
 }
 
 # Checked before anything is built, so a release cannot be half-made and then stuck.
+[ -d "$SITE_REPO/.git" ] || { echo "release: no site checkout at $SITE_REPO" >&2; exit 1; }
 if [ "$test_mode" -eq 0 ]; then
-  [ -d "$SITE_REPO/.git" ] || { echo "release: no site checkout at $SITE_REPO" >&2; exit 1; }
   branch="$(git -C "$SITE_REPO" branch --show-current)"
   [ "$branch" = "$SITE_BRANCH" ] || { echo "release: $SITE_REPO is on $branch, not $SITE_BRANCH" >&2; exit 1; }
   if [ -n "$(git -C "$SITE_REPO" status --porcelain -- "$prefix")" ]; then
     echo "release: $SITE_REPO has uncommitted changes under $prefix; clear them first" >&2
     exit 1
   fi
+  # The feed's history is read from the publishing branch itself, brought up to date,
+  # not over HTTP: a failed fetch or a page Pages still has cached would otherwise
+  # look like no releases at all, and the new feed would replace the real one.
+  git -C "$SITE_REPO" pull -q --ff-only origin "$SITE_BRANCH" || {
+    echo "release: could not bring $SITE_REPO up to date with origin/$SITE_BRANCH" >&2
+    exit 1
+  }
 fi
 
 # The build number is how Sparkle orders releases, so it only ever goes up: one more
-# than the highest already in the live feed.
-feed_now="$(curl -fsSL "$CDN_BASE/appcast.xml" 2>/dev/null || true)"
+# than the highest already in the feed.
+feed_file="$SITE_REPO/$prefix/appcast.xml"
+feed_now=""
+[ -f "$feed_file" ] && feed_now="$(cat "$feed_file")"
 last_build="$(printf '%s' "$feed_now" | sed -n 's/.*sparkle:version="\([0-9]*\)".*/\1/p' | sort -n | tail -1)"
 build=$(( ${last_build:-0} + 1 ))
 if printf '%s' "$feed_now" | grep -q "sparkle:shortVersionString=\"$version\""; then
-  echo "release: $version is already in the live feed" >&2
+  echo "release: $version is already in the feed" >&2
   exit 1
 fi
 
@@ -79,8 +89,17 @@ out="$here/build/release-$version"
 rm -rf "$out"
 mkdir -p "$out"
 echo "== building $version ($build)"
-VERSION="$version" BUILD_NUMBER="$build" "$here/build.sh"
+# A test feed or key left in the environment must never reach a published copy.
+env -u SPARKLE_FEED_URL -u SPARKLE_PUBLIC_KEY VERSION="$version" BUILD_NUMBER="$build" "$here/build.sh"
 app="$here/build/AppleMailMCP.app"
+built="$app/Contents/Info.plist"
+for key in SUFeedURL SUPublicEDKey; do
+  [ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$built")" = "$(/usr/libexec/PlistBuddy -c "Print :$key" "$here/Info.plist")" ] || {
+    echo "release: the built app's $key differs from app/Info.plist" >&2
+    exit 1
+  }
+done
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$built")" = "$build" ] || { echo "release: build number not applied" >&2; exit 1; }
 identity="$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=\(Developer ID Application:.*\)/\1/p' | head -1)"
 [ -n "$identity" ] || { echo "release: the app is not Developer ID-signed; a release needs it" >&2; exit 1; }
 
@@ -118,11 +137,11 @@ item="    <item>
       <title>Version $version</title>
       <sparkle:releaseNotesLink>$CDN_BASE/notes/applemailmcp-$version.html</sparkle:releaseNotesLink>
       <pubDate>$date_rfc</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <enclosure
           url=\"$CDN_BASE/releases/$(basename "$zip")\"
           sparkle:shortVersionString=\"$version\"
           sparkle:version=\"$build\"
-          sparkle:minimumSystemVersion=\"14.0\"
           sparkle:os=\"macos\"
           $signature
           type=\"application/octet-stream\" />

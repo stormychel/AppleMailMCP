@@ -480,7 +480,7 @@ app/release.sh --test 1.0.1                  # build, zip, sign, write the appca
 app/release.sh 1.0.1 -m "What changed"       # notarise, then publish into ~/Source/stormychel.github.io after a y/N prompt
 ```
 
-`release.sh` numbers the build one above the highest in the live feed and refuses a version that's already there. In the site repo it commits only `applemailmcp/sparkle/`.
+`release.sh` reads the feed's history from the site checkout, after a fast-forward pull, not over HTTP. It numbers the build one above the highest there and refuses a version that's already in it. In the site repo it commits only `applemailmcp/sparkle/`.
 
 **Open at login** is a checkbox in the panel's footer, using `SMAppService`. If macOS wants it approved, the panel says so; switch it on under General → Login Items in System Settings.
 
