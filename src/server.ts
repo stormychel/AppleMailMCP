@@ -10,6 +10,8 @@ import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { reportHealth } from "./health.ts";
+import { findMailStore } from "./store.ts";
 import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
@@ -439,6 +441,8 @@ export function createMailServer(
 export { COMPOSE_ENV, WRITE_ENV };
 
 export async function startStdioServer(): Promise<void> {
+  // Which app started this server, and whether its store opened under it (#99).
+  reportHealth("mail", () => findMailStore().indexPath);
   const server = createMailServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

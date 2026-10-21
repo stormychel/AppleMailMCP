@@ -10,6 +10,7 @@ import SwiftUI
 struct PanelView: View {
     @Bindable var model: Model
     var updater: AppUpdater?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -32,6 +33,7 @@ struct PanelView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     servers
                     if !model.registrations.isEmpty { claude }
+                    access
                     switches
                     updates
                     permissions
@@ -154,6 +156,47 @@ struct PanelView: View {
                         .truncationMode(.middle)
                         .help("Registered under \(kind.registrationName) but not pointed at the deployed copy. Left as it is.")
                 }
+            }
+        }
+    }
+
+    // MARK: Access
+
+    /// What the servers last reported about reading their stores, per app that started them (#99).
+    private var access: some View {
+        Section(title: "Access") {
+            let hosts = Health.byHost(model.health)
+            if hosts.isEmpty {
+                Text("Nothing to show yet. Use AppleMailMCP from Claude once, and each server reports here whether it can read.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(hosts, id: \.host) { host, reports in
+                let denied = ServerKind.allCases.filter { reports[$0]?.state == "denied" }
+                let unavailable = ServerKind.allCases.filter { reports[$0]?.state == "unavailable" }
+                Row(
+                    symbol: host == "Claude" ? "sparkle" : host == "Background process" ? "gearshape.fill" : "terminal.fill",
+                    tint: !denied.isEmpty ? .orange : unavailable.isEmpty ? .green : .secondary,
+                    title: host == "Claude" ? "Claude Desktop" : host
+                ) {
+                    if denied.isEmpty {
+                        Text(unavailable.isEmpty ? "Can read \(reports.count == ServerKind.allCases.count ? "everything" : reports.keys.sorted { $0.rawValue < $1.rawValue }.map(\.title).formatted(.list(type: .and)))" : "\(unavailable.map(\.title).formatted(.list(type: .and))) not set up")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("Can't read \(denied.map(\.title).formatted(.list(type: .and)))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Button("Fix") { model.openPrivacyPane("Privacy_AllFiles") }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .help("Turn on Full Disk Access for \(host), then quit and reopen it.")
+                    }
+                }
+                .help(unavailable.compactMap { reports[$0]?.detail.map { "\($0)" } }.joined(separator: "\n"))
             }
         }
     }
@@ -308,10 +351,17 @@ struct PanelView: View {
             .toggleStyle(.checkbox)
             .help(model.loginNeedsApproval ? "Waiting for approval under Login Items in System Settings" : "Start AppleMailMCP when you log in")
             Spacer()
+            Button("Setup", systemImage: "wand.and.stars") {
+                openWindow(id: "setup")
+                NSApp.activate()
+            }
+            Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()
                 model.checkForUpdate()
             }
+            .labelStyle(.iconOnly)
+            .help("Check now")
             Spacer()
             Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
         }
@@ -323,7 +373,7 @@ struct PanelView: View {
 
 // MARK: - Building blocks
 
-private struct Section<Content: View>: View {
+struct Section<Content: View>: View {
     let title: String
     var accessory: AnyView?
     @ViewBuilder var content: Content
@@ -435,7 +485,7 @@ private struct SwitchRow: View {
     }
 }
 
-private struct Row<Trailing: View>: View {
+struct Row<Trailing: View>: View {
     let symbol: String
     let tint: Color
     let title: String

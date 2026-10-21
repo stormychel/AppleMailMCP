@@ -26,6 +26,7 @@ final class Model {
     var overrides: [String: [String]] = [:]
     var registrations: [Registrations.Host: [ServerKind: Registrations.State]] = [:]
     var registering = false
+    var health: [Health.Report] = []
 
     @ObservationIgnored private var timer: Timer?
     /// Set when a check is asked for while one runs, so the newer request is not dropped.
@@ -86,6 +87,25 @@ final class Model {
         configProblem = config.problem
         overrides = RegistrationOverrides.scan()
         registrations = Registrations.scan()
+        health = Health.read()
+    }
+
+    // MARK: Setup
+
+    static let setupDoneKey = "setupDone"
+
+    /// A buyer's first launch opens the setup window; a developer's never does.
+    var shouldShowSetup: Bool {
+        source == .bundled && !defaults.bool(forKey: Model.setupDoneKey)
+    }
+
+    func finishSetup() {
+        defaults.set(true, forKey: Model.setupDoneKey)
+    }
+
+    /// Whether any app has had a server read its store, for the setup window's last step.
+    func canRead(_ kind: ServerKind) -> Bool {
+        health.contains { $0.kind == kind && $0.state == "ok" }
     }
 
     // MARK: Servers

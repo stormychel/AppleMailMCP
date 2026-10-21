@@ -594,6 +594,44 @@ enum Registrations {
     }
 }
 
+/// What each server last reported about reading its store, per app that started it (#99).
+/// Full Disk Access belongs to that app, so this is the only honest view of it: written by
+/// the servers themselves (src/health.ts), never tested by starting one from here.
+enum Health {
+    struct Report: Decodable, Equatable, Sendable {
+        let server: String
+        let host: String
+        let state: String
+        let detail: String?
+        let at: String
+
+        var kind: ServerKind? { ServerKind(rawValue: server) }
+        var date: Date? { try? Date(at, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) }
+    }
+
+    static func read(dir: URL = Paths.health) -> [Report] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return names.filter { $0.hasSuffix(".json") }.compactMap { name in
+            guard let data = try? Data(contentsOf: dir.appending(path: name)) else { return nil }
+            return try? JSONDecoder().decode(Report.self, from: data)
+        }
+    }
+
+    /// The reports by app, Claude first, each app's newest report per server.
+    static func byHost(_ reports: [Report]) -> [(host: String, reports: [ServerKind: Report])] {
+        var hosts: [String: [ServerKind: Report]] = [:]
+        for report in reports {
+            guard let kind = report.kind else { continue }
+            if let existing = hosts[report.host]?[kind], existing.at >= report.at { continue }
+            hosts[report.host, default: [:]][kind] = report
+        }
+        return hosts.keys.sorted { a, b in
+            if (a == "Claude") != (b == "Claude") { return a == "Claude" }
+            return a < b
+        }.map { ($0, hosts[$0]!) }
+    }
+}
+
 /// Where deploy output is kept, and how a failure is read out of it (#84).
 enum DeployLog {
     static let directory = Paths.home.appending(path: "Library/Logs/AppleMailMCP")
