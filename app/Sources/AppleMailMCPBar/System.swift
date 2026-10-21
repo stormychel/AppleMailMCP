@@ -191,7 +191,10 @@ enum UpdateCheck {
         }
         // A failed fetch still leaves the last known origin/main to compare against.
         let fetched = run("/usr/bin/git", ["-C", repo.path, "fetch", "-q", "origin"]) != nil
-        guard let count = run("/usr/bin/git", ["-C", repo.path, "rev-list", "--count", "\(deployed)..origin/main"]),
+        // Only commits that change what a deploy publishes: the menu-bar app and the docs
+        // ship elsewhere, and counting them offered a deploy that would change nothing.
+        let serverPaths = [".", ":(exclude)app", ":(exclude)*.md"]
+        guard let count = run("/usr/bin/git", ["-C", repo.path, "rev-list", "--count", "\(deployed)..origin/main", "--"] + serverPaths),
               let behind = Int(count.trimmingCharacters(in: .whitespacesAndNewlines))
         else {
             return .unknown("Could not compare with origin/main")

@@ -150,3 +150,17 @@ import Testing
         try? FileManager.default.removeItem(at: log)
     }
 }
+
+@Suite struct UpdateNote {
+    @MainActor @Test func notesAVersionChangeOnceAndNotOnAFirstRun() throws {
+        let suite = "amm-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(Model(defaults: defaults).updatedFrom == nil, "a first run is not an update")
+        defaults.set("0.9.0", forKey: "lastRunVersion")
+        let updated = Model(defaults: defaults)
+        #expect(updated.updatedFrom == "0.9.0")
+        #expect(Model(defaults: defaults).updatedFrom == nil, "the note is for the first launch on the new version only")
+    }
+}

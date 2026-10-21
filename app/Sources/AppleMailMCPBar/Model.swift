@@ -30,8 +30,20 @@ final class Model {
     @ObservationIgnored private var recheckWanted = false
     @ObservationIgnored let repo: URL
 
-    init(repo: URL = Model.configuredRepo()) {
+    /// This app's own version, which the server release line next to it is not.
+    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+
+    /// The version this copy ran as before, when it differs from now: an update has just been
+    /// installed, by Install and Relaunch or on quit, and a menu-bar app shows no other sign (#89).
+    var updatedFrom: String?
+
+    init(repo: URL = Model.configuredRepo(), defaults: UserDefaults = .standard) {
         self.repo = repo
+        let key = "lastRunVersion"
+        if let previous = defaults.string(forKey: key), previous != appVersion {
+            updatedFrom = previous
+        }
+        defaults.set(appVersion, forKey: key)
     }
 
     /// The working copy deploy.sh publishes from; `defaults write com.stormychel.applemailmcp repo <path>` to move it.
