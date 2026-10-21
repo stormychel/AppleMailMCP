@@ -47,6 +47,9 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
     let pid: Int32
     let kind: ServerKind
     let started: Date
+    /// Started by GrokBotMCP's gateway rather than by Claude (#86). The gateway does not
+    /// start a backend again when it exits, so these are never signalled from here.
+    var viaGateway = false
 
     var id: Int32 { pid }
 
@@ -56,13 +59,13 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
         // C locale, so lstart's day and month names are the English ones the formatter reads.
         var env = ProcessInfo.processInfo.environment
         env["LC_ALL"] = "C"
-        guard let output = run("/bin/ps", ["-axww", "-o", "pid=,uid=,lstart=,command="], environment: env) else {
+        guard let output = run("/bin/ps", ["-axww", "-o", "pid=,ppid=,uid=,lstart=,command="], environment: env) else {
             return []
         }
         return parse(output, uid: getuid(), deployRoot: Paths.deployRoot.path)
     }
 
-    /// `ps -o pid=,uid=,lstart=,command=` output, reduced to the deployed servers in it.
+    /// `ps -o pid=,ppid=,uid=,lstart=,command=` output, reduced to the deployed servers in it.
     ///
     /// Strict on purpose, because Restart signals what this returns: the process must be this
     /// user's and its command exactly `node <server script>`, the script under `current` or one
@@ -70,18 +73,27 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
     /// same file is not node, node with options (`--eval` among them) may be running something
     /// else, and another user's deployment has another uid and another home.
     static func parse(_ output: String, uid: uid_t, deployRoot: String) -> [ServerProcess] {
+        // pid, ppid, uid, lstart's five fields ("Tue Oct 21 07:26:46 2026"), then the command.
+        let rows = output.split(separator: "\n").compactMap { line -> [Substring]? in
+            let fields = line.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: true)
+            return fields.count == 9 ? fields : nil
+        }
+        // Every process's command, to see what started each server.
+        var commands: [Int32: String] = [:]
+        for fields in rows {
+            if let pid = Int32(fields[0]) { commands[pid] = String(fields[8]) }
+        }
         var found: [ServerProcess] = []
-        for line in output.split(separator: "\n") {
-            // pid, uid, lstart's five fields ("Tue Oct 21 07:26:46 2026"), then the command.
-            let fields = line.split(separator: " ", maxSplits: 7, omittingEmptySubsequences: true)
-            guard fields.count == 8, let pid = Int32(fields[0]), UInt32(fields[1]) == uid else { continue }
-            let argv = fields[7].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        for fields in rows {
+            guard let pid = Int32(fields[0]), let ppid = Int32(fields[1]), UInt32(fields[2]) == uid else { continue }
+            let argv = fields[8].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
             guard argv.count == 2, URL(fileURLWithPath: argv[0]).lastPathComponent == "node",
                   case let script = argv[1],
                   let kind = ServerKind.allCases.first(where: { isDeployed(script, $0, deployRoot) })
             else { continue }
-            guard let started = lstart.date(from: fields[2...6].joined(separator: " ")) else { continue }
-            found.append(ServerProcess(pid: pid, kind: kind, started: started))
+            guard let started = lstart.date(from: fields[3...7].joined(separator: " ")) else { continue }
+            let parent = commands[ppid] ?? ""
+            found.append(ServerProcess(pid: pid, kind: kind, started: started, viaGateway: parent.contains("/GrokBotMCP/")))
         }
         return found
     }

@@ -68,13 +68,15 @@ final class Model {
 
     /// Started before the deployed release, so still running the code it replaced.
     func isStale(_ process: ServerProcess) -> Bool {
-        guard let release else { return false }
+        guard let release, !process.viaGateway else { return false }
         return process.started < wholeSecond(release.deployed)
     }
 
     /// Started before the config file last changed, so still running with the switches it had.
     func missesConfig(_ process: ServerProcess) -> Bool {
-        guard let configModified, SwitchDef.all.contains(where: { $0.server == process.kind }) else { return false }
+        // The gateway's servers never read the file (it hands them an empty APPLEMAIL_CONFIG).
+        guard let configModified, !process.viaGateway,
+              SwitchDef.all.contains(where: { $0.server == process.kind }) else { return false }
         return process.started < wholeSecond(configModified)
     }
 
@@ -83,6 +85,12 @@ final class Model {
     /// it is left alone: a restart it didn't need is worse than one it is shown to need.
     private func wholeSecond(_ date: Date) -> Date {
         Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
+    }
+
+    /// The gateway's servers on old code: refreshed by restarting GrokBotMCP, not from here.
+    var gatewayStaleCount: Int {
+        guard let release else { return 0 }
+        return processes.filter { $0.viaGateway && $0.started < wholeSecond(release.deployed) }.count
     }
 
     var staleCount: Int { processes.filter(isStale).count }

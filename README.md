@@ -460,7 +460,7 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 
 `app/` holds a small SwiftUI menu-bar app (#81). It doesn't run any servers itself; it watches and steers the ones Claude starts.
 
-- **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect.
+- **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect. Servers started by GrokBotMCP's gateway (on the mini) are counted separately as "via GrokBotMCP" and never restarted from here (#86); restarting the gateway refreshes them.
 - **Switches:** every switch, read from and written to `~/.config/applemail/config.json` (#80). Outgoing and irreversible ones are tagged. Only a literal `true` is shown as on, the same rule the servers use.
 - **Updates:** how far the deployed release is behind `origin/main` in the checkout (`~/Source/AppleMailMCP` by default; move it with `defaults write com.stormychel.applemailmcp repo <path>`), with a **Deploy** button that runs `scripts/deploy.sh`.
 - **Permissions:** shortcuts to the System Settings panes for Full Disk Access, Automation and Calendars. macOS doesn't let one app read or grant another's, and Full Disk Access belongs to whatever starts the servers (Claude or a terminal), not to this app.
