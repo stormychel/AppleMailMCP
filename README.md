@@ -552,7 +552,7 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 
 - **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect. Servers started by GrokBotMCP's gateway (on the mini) are counted separately as "via GrokBotMCP" and never restarted from here (#86); restarting the gateway refreshes them.
 - **Switches:** every switch, read from and written to `~/.config/applemail/config.json` (#80). Outgoing and irreversible ones are tagged. Only a literal `true` is shown as on, the same rule the servers use.
-- **Servers it ships with (#98):** the app carries its own copy of the servers under `Contents/Resources/server`: a pinned, universal Node 24 LTS signed with Developer ID and the hardened runtime, the committed sources with production dependencies, and the calendar delete helper. On a Mac with no `deploy.sh` releases it points `~/.local/share/applemail/current` at that copy and registers Claude against `current/bin/node`, so a buyer needs no Node, Homebrew or checkout. After a Sparkle update it re-points the link, which flags servers still on the old code. A Mac that already has releases keeps them; the **Developer: run servers from the checkout** checkbox (shown only where a checkout exists) switches between the two.
+- **Servers it ships with (#98):** the app carries its own copy of the servers under `Contents/Resources/server`: a pinned Node 24 LTS for Apple silicon, signed with Developer ID and the hardened runtime, the committed sources with production dependencies, and the calendar delete helper. On a Mac with no `deploy.sh` releases it points `~/.local/share/applemail/current` at that copy and registers Claude against `current/bin/node`, so a buyer needs no Node, Homebrew or checkout. After a Sparkle update it re-points the link, which flags servers still on the old code. A Mac that already has releases keeps them; the **Developer: run servers from the checkout** checkbox (shown only where a checkout exists) switches between the two.
 - **Updates:** in checkout mode, how far the deployed release is behind `origin/main` in the checkout (`~/Source/AppleMailMCP` by default; move it with `defaults write com.stormychel.applemailmcp repo <path>`), with a **Deploy** button that runs `scripts/deploy.sh`.
 - **Permissions:** shortcuts to the System Settings panes for Full Disk Access, Automation and Calendars. macOS doesn't let one app read or grant another's, and Full Disk Access belongs to whatever starts the servers (Claude or a terminal), not to this app.
 
@@ -560,7 +560,7 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 app/build.sh                      # app/build/AppleMailMCP.app, Developer ID-signed if one is in the keychain
 SIGN_IDENTITY=- app/build.sh      # ad hoc, local only
 NO_SERVER=1 app/build.sh          # without the bundled servers, for a quick build
-NODE_ARCHS=arm64 app/build.sh     # Apple-silicon Node only: half the size of the universal one
+NODE_ARCHS="arm64 x64" app/build.sh   # universal Node, should Intel ever be wanted: twice the size
 open app/build/AppleMailMCP.app
 app/build/AppleMailMCP.app/Contents/MacOS/AppleMailMCPBar --render panel.png   # the panel as a PNG; DARK=1 for dark
 ( cd app && swift test )
