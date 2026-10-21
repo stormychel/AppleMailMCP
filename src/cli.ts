@@ -97,6 +97,10 @@ async function main(): Promise<void> {
   }
 
   const flags = parseFlags(args.slice(1));
+  // Checked before any command runs, so no command can silently ignore it.
+  if (flags.color !== undefined && command !== "flag") {
+    fail("--color only applies to flag");
+  }
   // Compose reads nothing from the index, so it opens no session.
   if (command === "compose") {
     if (!flags.dryRun && !composeEnabled()) {
@@ -171,9 +175,6 @@ async function main(): Promise<void> {
       }
       if (flags.id === undefined) {
         fail(`--id is required for ${command}`);
-      }
-      if (flags.color !== undefined && command !== "flag") {
-        fail("--color only applies to flag");
       }
       const options = { dryRun: flags.dryRun === true };
       printJson(

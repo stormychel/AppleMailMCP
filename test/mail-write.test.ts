@@ -195,9 +195,11 @@ describe("flag and unflag on the CLI", () => {
     const unknown = cli("flag", "--id", "10", "--color", "pink", "--dry-run");
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /--color must be one of red, orange/);
-    const elsewhere = cli("unflag", "--id", "10", "--color", "red", "--dry-run");
-    assert.equal(elsewhere.status, 1);
-    assert.match(elsewhere.stderr, /--color only applies to flag/);
+    for (const command of ["unflag", "move", "trash", "search"]) {
+      const elsewhere = cli(command, "--id", "10", "--color", "red", "--dry-run");
+      assert.equal(elsewhere.status, 1, command);
+      assert.match(elsewhere.stderr, /--color only applies to flag/, command);
+    }
   });
 
   it("marks junk on a dry run without the switch", () => {
