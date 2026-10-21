@@ -16,7 +16,7 @@ struct SetupView: View {
     @State private var key = ""
 
     /// Steps are numbered from here: the license step only exists in a licensed build.
-    private var first: Int { License.isEnforced ? 2 : 1 }
+    private var first: Int { model.licenseStatus != .notRequired ? 2 : 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -34,7 +34,7 @@ struct SetupView: View {
                 }
             }
 
-            if License.isEnforced {
+            if model.licenseStatus != .notRequired {
                 step(1, "Activate", done: model.licenseStatus.permitsSetup) {
                     if model.licenseStatus.permitsSetup {
                         Label("Activated on this Mac.", systemImage: "checkmark.seal.fill")

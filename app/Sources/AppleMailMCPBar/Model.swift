@@ -94,6 +94,8 @@ final class Model {
         overrides = RegistrationOverrides.scan()
         registrations = Registrations.scan()
         health = Health.read()
+        // Whether this is a developer Mac can change under the app (a first deploy, say).
+        refreshLicense()
         recheckLicenseIfDue()
     }
 
@@ -106,12 +108,24 @@ final class Model {
     /// and a timeout or keychain failure never costs a seat. The 3-Mac limit still applies.
     private static let countedKey = "licenseCountedFingerprints"
 
+    /// A Mac running servers from a checkout is a developer's, and needs no license (#106):
+    /// the feed carries the licensed build, which this Mac and the mini update to as well.
     func refreshLicense() {
         let verified = defaults.object(forKey: Model.verifiedKey) as? Date
         licenseStatus = License.status(
             key: LicenseKeychain.read(), lastVerified: verified,
-            revokedReason: defaults.string(forKey: Model.revokedKey)
+            revokedReason: defaults.string(forKey: Model.revokedKey),
+            enforced: License.isEnforced && !isDeveloperMac
         )
+    }
+
+    /// Servers from a checkout, really: the source says so, `current` points at a deploy.sh
+    /// release, and a checkout with deploy.sh exists. An empty folder named like a release
+    /// is not enough. A determined person can still get past a check on their own Mac;
+    /// this keeps the exemption from being an accident.
+    private var isDeveloperMac: Bool {
+        guard source == .checkout, Release.read()?.bundled == false else { return false }
+        return FileManager.default.fileExists(atPath: repo.appending(path: "scripts/deploy.sh").path)
     }
 
     /// Activates a key on this Mac, which counts one of its activations at Gumroad.
@@ -148,7 +162,7 @@ final class Model {
     /// A weekly check of an active key, which counts no use. A failed connection changes
     /// nothing; only Gumroad saying no (a refund, say) marks the license revoked.
     private func recheckLicenseIfDue() {
-        guard License.isEnforced, !recheckingLicense,
+        guard License.isEnforced, !isDeveloperMac, !recheckingLicense,
               License.needsRecheck(lastVerified: defaults.object(forKey: Model.verifiedKey) as? Date),
               lastLicenseAttempt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true,
               let key = LicenseKeychain.read()
@@ -401,6 +415,7 @@ final class Model {
         do {
             try ServerSource.select(newSource, defaults: defaults)
             source = ServerSource.current(defaults: defaults)
+            refreshLicense()
             update = nil
             message = source == .bundled
                 ? "Claude now runs the servers bundled with this app. Restart them to switch running sessions."

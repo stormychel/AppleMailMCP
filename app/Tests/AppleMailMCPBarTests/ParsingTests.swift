@@ -290,6 +290,7 @@ import Testing
         }
         #expect(try await License.verify(key: "K", activating: true, fetch: unknown) == .rejected("That license does not exist for the provided product."))
         #expect(License.fingerprint(" K ") == License.fingerprint("K"))
+        #expect(License.formBody([("product_id", "BsD8i+/A=="), ("k", "a b")]) == "product_id=BsD8i%2B%2FA%3D%3D&k=a%20b")
     }
 }
 
