@@ -400,7 +400,14 @@ Open reminders come back soonest due first, undated last; completed ones most re
 ## Open questions
 
 - ~~Is Spotlight's mail index a better full-text backend than parsing `.emlx` on demand?~~ **Decided (#30): neither as stated.** On macOS 26.6 Mail indexes into its own CoreSpotlight store, which no other process can query: `mdfind` finds 0 `.emlx` files and `mdls` shows no subject, while the envelope index's `searchable_messages` lists 13,178 of 13,325 messages as indexed. Scanning the whole store is too slow to be the default (30,023 files, 3.6 GB: 27 s just to read them, 140 s to `grep`). So full-text is an on-demand body match over a candidate set the index narrows first, with a hard scan cap and honest `scanned` / `scanTruncated` reporting, the same shape as the Messages server's text scan (#28). Revisit only if Apple exposes Mail's CoreSpotlight index.
-- Should Stage 4 use MailKit for real-time new-mail events instead of polling?
+
+### Decided: polling, not MailKit (#31)
+
+New mail is found by polling with a cursor. `search_mail` takes `afterId` (CLI: `--after-id`): only messages with a higher id, **oldest first**, and the result's `nextAfterId` is what to pass next time. Ids are `AUTOINCREMENT`, so this is one indexed query on a snapshot that costs tens of milliseconds. Results run oldest first so that a poll that hits its `limit` stops where the next one picks up, with nothing skipped.
+
+Two things look like new mail to the cursor: a message Mail moved, which it files under a new id, and a mailbox rebuild, which renumbers the index from 1. The rebuild case is detected when the cursor is past the highest id in the index, and the result carries a `cursorWarning` saying so instead of returning a silent empty page.
+
+MailKit was ruled out. Its only new-mail hook is a message action extension, which has to ship inside a signed, sandboxed host app that the user enables in Mail's settings. It would also need an XPC or app-group bridge to reach a stdio server, which is a bigger version of the signed-helper packaging `delete_event` needed for EventKit (#42): an extension needs a sandboxed host app, not just a signed command-line helper. A stdio MCP server cannot wake a model when mail arrives anyway, so "real-time" would still mean the agent asking "anything new?". The spike's numbers are on the issue.
 
 ---
 
@@ -409,6 +416,7 @@ Open reminders come back soonest due first, undated last; completed ones most re
 ```sh
 node src/cli.ts search --from apple.com --subject entitlement
 node src/cli.ts search --mailbox "Deleted Messages" --after 20260801 --limit 5
+node src/cli.ts search --after-id 134500   # new since id 134500, oldest first; pass nextAfterId next time
 node src/cli.ts get --id 121906
 node src/cli.ts thread --id 121906
 node src/cli.ts bridge-check --id 121906   # asks Mail.app for the same message, read-only

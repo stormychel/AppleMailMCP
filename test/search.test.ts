@@ -325,3 +325,68 @@ describe("Trash mailboxes and includeDeleted (#73)", () => {
     assert.equal(isTrashMailboxUrl("imap://CCC-333/%5BGmail%5D/Trash"), true);
   });
 });
+
+describe("afterId polling cursor (#31)", () => {
+  // The shared fixture: 10 and 11 are live, 12 is deleted and the highest id.
+  const ids = (result: ReturnType<typeof search>) => result.messages.map((m) => m.id);
+  const cli = (...args: string[]) =>
+    spawnSync(process.execPath, ["src/cli.ts", "search", "--index", fixture.indexPath, ...args], {
+      encoding: "utf8",
+      cwd: join(import.meta.dirname, ".."),
+    });
+
+  it("returns only newer ids, oldest first, with the cursor for the next poll", () => {
+    const result = search(index, { afterId: 0 });
+    // 11 was received after 10, so date order would put it first; the cursor
+    // needs id order instead.
+    assert.deepEqual(ids(result), [10, 11]);
+    assert.equal(result.nextAfterId, 11);
+    assert.equal(result.cursorWarning, undefined);
+    assert.deepEqual(ids(search(index, { afterId: 10 })), [11]);
+  });
+
+  it("pages forward without a gap when a poll hits its limit", () => {
+    const first = search(index, { afterId: 0, limit: 1 });
+    assert.deepEqual(ids(first), [10]);
+    const second = search(index, { afterId: first.nextAfterId, limit: 1 });
+    assert.deepEqual(ids(second), [11]);
+  });
+
+  it("keeps the cursor where it was when nothing new matched", () => {
+    const result = search(index, { afterId: 11 });
+    assert.equal(result.count, 0);
+    assert.equal(result.nextAfterId, 11);
+    // 12 exists, deleted: the cursor is not past the index, so no warning.
+    assert.equal(result.cursorWarning, undefined);
+  });
+
+  it("warns when the cursor is past the newest id, as after an index rebuild", () => {
+    const result = search(index, { afterId: 5000 });
+    assert.equal(result.count, 0);
+    assert.equal(result.nextAfterId, 5000);
+    assert.match(result.cursorWarning ?? "", /past the newest message in the index \(12\).*rebuilt/);
+  });
+
+  it("combines with the other filters", () => {
+    assert.deepEqual(ids(search(index, { afterId: 0, sender: "friend@" })), [11]);
+    assert.deepEqual(ids(search(index, { afterId: 0, includeDeleted: true })), [10, 11, 12]);
+  });
+
+  it("leaves a search without afterId as it was: newest first, no cursor fields", () => {
+    const result = search(index, {});
+    assert.deepEqual(ids(result), [11, 10]);
+    assert.equal("nextAfterId" in result, false);
+    assert.equal("cursorWarning" in result, false);
+  });
+
+  it("is --after-id on the CLI", () => {
+    const ran = cli("--after-id", "10");
+    assert.equal(ran.status, 0, ran.stderr);
+    const body = JSON.parse(ran.stdout);
+    assert.deepEqual(body.messages.map((m: { id: number }) => m.id), [11]);
+    assert.equal(body.nextAfterId, 11);
+    const bad = cli("--after-id", "-1");
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /--after-id must be a whole number of at least 0/);
+  });
+});

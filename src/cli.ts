@@ -69,6 +69,8 @@ Options:
   --unflagged        Only unflagged messages
   --include-deleted  Include deleted = 1 rows, and Trash mailboxes when
                      --mailbox is not given (default: both left out)
+  --after-id <n>     Only ids above n, oldest first; the result's
+                     nextAfterId is the cursor for the next poll
   --limit <n>        Max rows (default 50, hard cap 1000)
                      Any option may be written --option=value, which also
                      passes a value that itself begins with --
@@ -244,6 +246,7 @@ type Flags = {
   flagged?: boolean;
   unflagged?: boolean;
   includeDeleted?: boolean;
+  afterId?: number;
   limit?: number;
   offset?: number;
   maxBody?: number;
@@ -315,6 +318,9 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--mailbox":
         flags.mailbox = next();
+        break;
+      case "--after-id":
+        flags.afterId = nextNumber("--after-id", 0);
         break;
       case "--limit":
         flags.limit = nextNumber("--limit", 1);
@@ -393,6 +399,7 @@ function searchQueryFromFlags(flags: Flags): SearchQuery {
     read: flags.read ? true : flags.unread ? false : undefined,
     flagged: flags.flagged ? true : flags.unflagged ? false : undefined,
     includeDeleted: flags.includeDeleted,
+    afterId: flags.afterId,
     limit: flags.limit,
   };
 }

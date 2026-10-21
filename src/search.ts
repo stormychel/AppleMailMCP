@@ -28,6 +28,13 @@ export type SearchResult = {
   note: string;
   source: "local";
   snapshot: boolean;
+  /**
+   * Only with afterId: the cursor to pass as afterId on the next poll. The
+   * highest id returned, or afterId itself when nothing new matched.
+   */
+  nextAfterId?: number;
+  /** Only with afterId: set when the cursor looks stale. */
+  cursorWarning?: string;
   messages: SearchRow[];
 };
 
@@ -46,8 +53,38 @@ export function search(
     note: messages.length === 0 ? NOT_FOUND_LOCALLY : LOCAL_ONLY_NOTE,
     source: "local",
     snapshot: index.openedViaSnapshot,
+    ...(query.afterId === undefined ? {} : cursorFields(index, query.afterId, messages)),
     messages,
   };
+}
+
+/**
+ * Polling instead of MailKit (#31): ROWIDs are AUTOINCREMENT, so "new since
+ * the last poll" is every id above the highest one already seen. The rows
+ * come back oldest first for this, so a poll that hits its limit stops at a
+ * point the next one continues from, with nothing skipped.
+ *
+ * Two things the cursor cannot tell apart from new mail: a message Mail moved,
+ * which it files under a new id, and a mailbox rebuild, which renumbers the
+ * index from 1. The rebuild is caught when the cursor is past the highest id
+ * the index holds; that is reported rather than answered with silence.
+ */
+function cursorFields(
+  index: ReadOnlyIndex,
+  afterId: number,
+  messages: SearchRow[],
+): Pick<SearchResult, "nextAfterId" | "cursorWarning"> {
+  const nextAfterId = messages.reduce((highest, message) => Math.max(highest, message.id), afterId);
+  const newest = index.get<{ id: number | null }>(`SELECT max(ROWID) AS id FROM messages`)?.id ?? 0;
+  if (afterId > newest) {
+    return {
+      nextAfterId,
+      cursorWarning:
+        `afterId ${afterId} is past the newest message in the index (${newest}), so the index was probably ` +
+        "rebuilt and renumbered. Start again from a fresh search rather than trusting this empty answer.",
+    };
+  }
+  return { nextAfterId };
 }
 
 /**
@@ -99,6 +136,10 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
   if (query.id !== undefined) {
     where.push("m.ROWID = ?");
     params.push(query.id);
+  }
+  if (query.afterId !== undefined) {
+    where.push("m.ROWID > ?");
+    params.push(query.afterId);
   }
   if (query.conversationId !== undefined) {
     where.push("m.conversation_id = ?");
@@ -193,7 +234,7 @@ function buildSearchSql(query: SearchQuery, limit: number): { sql: string; param
     LEFT JOIN addresses sender_addr ON sender_addr.ROWID = m.sender
     JOIN mailboxes mb ON mb.ROWID = m.mailbox
     ${whereSql}
-    ORDER BY m.date_received DESC
+    ORDER BY ${query.afterId === undefined ? "m.date_received DESC" : "m.ROWID ASC"}
     LIMIT ?
   `;
 
