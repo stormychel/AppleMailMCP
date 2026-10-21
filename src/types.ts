@@ -31,6 +31,8 @@ export type SearchQuery = {
   read?: boolean;
   flagged?: boolean;
   includeDeleted?: boolean;
+  /** Only messages with a ROWID above this: the polling cursor (#31). */
+  afterId?: number;
   limit?: number;
 };
 

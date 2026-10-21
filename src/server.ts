@@ -114,6 +114,15 @@ export function createMailServer(
             "Include messages marked deleted and, unless mailbox is given, messages in a Trash mailbox " +
               "(Trash, Deleted Messages, Deleted Items, Bin). Default false.",
           ),
+        afterId: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe(
+            "Polling cursor: only messages with an id above this, oldest first. Pass the result's nextAfterId " +
+              "on the next call to get what arrived since. A moved message reappears, as Mail gives it a new id.",
+          ),
         limit: limitSchema.describe(`Max rows (default ${MCP_DEFAULT_LIMIT}, cap ${MCP_MAX_LIMIT})`),
       },
       annotations: READ_ONLY,
@@ -132,6 +141,7 @@ export function createMailServer(
             read: args.unread === undefined ? undefined : !args.unread,
             flagged: args.flagged,
             includeDeleted: args.includeDeleted,
+            afterId: args.afterId,
             limit: args.limit ?? MCP_DEFAULT_LIMIT,
           },
           { store: session.store },
