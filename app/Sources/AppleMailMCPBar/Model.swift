@@ -113,8 +113,17 @@ final class Model {
         licenseStatus = License.status(
             key: LicenseKeychain.read(), lastVerified: verified,
             revokedReason: defaults.string(forKey: Model.revokedKey),
-            enforced: License.isEnforced && source == .bundled
+            enforced: License.isEnforced && !isDeveloperMac
         )
+    }
+
+    /// Servers from a checkout, really: the source says so, `current` points at a deploy.sh
+    /// release, and a checkout with deploy.sh exists. An empty folder named like a release
+    /// is not enough. A determined person can still get past a check on their own Mac;
+    /// this keeps the exemption from being an accident.
+    private var isDeveloperMac: Bool {
+        guard source == .checkout, Release.read()?.bundled == false else { return false }
+        return FileManager.default.fileExists(atPath: repo.appending(path: "scripts/deploy.sh").path)
     }
 
     /// Activates a key on this Mac, which counts one of its activations at Gumroad.
@@ -151,7 +160,7 @@ final class Model {
     /// A weekly check of an active key, which counts no use. A failed connection changes
     /// nothing; only Gumroad saying no (a refund, say) marks the license revoked.
     private func recheckLicenseIfDue() {
-        guard License.isEnforced, source == .bundled, !recheckingLicense,
+        guard License.isEnforced, !isDeveloperMac, !recheckingLicense,
               License.needsRecheck(lastVerified: defaults.object(forKey: Model.verifiedKey) as? Date),
               lastLicenseAttempt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true,
               let key = LicenseKeychain.read()
