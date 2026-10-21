@@ -174,13 +174,16 @@ import Testing
             "applecalendar": ["command": "node", "args": ["/Users/m/Source/AppleMailMCP/src/calendar-server.ts"]],
             "applemessages": ["command": "node", "args": ["\(current)/src/messages-server.ts", "--debug"]],
             "applereminders": "not an object",
+            "applenotes": ["command": "echo", "args": ["\(current)/src/notes-server.ts"]],
         ]
         let states = Registrations.states(servers, current: current)
         #expect(states[.mail] == .current)
         #expect(states[.calendar] == .elsewhere("node /Users/m/Source/AppleMailMCP/src/calendar-server.ts"))
         #expect(states[.messages] == .elsewhere("node \(current)/src/messages-server.ts --debug"))
-        #expect(states[.reminders] == .missing)
-        #expect(states[.notes] == .missing)
+        #expect(states[.reminders] == .elsewhere("an entry that is not a server"))
+        #expect(states[.notes] == .elsewhere("echo \(current)/src/notes-server.ts"))
+        let desktop: [String: Any] = ["applemail": ["command": "/opt/homebrew/bin/node", "args": ["\(current)/src/server.ts"]]]
+        #expect(Registrations.states(desktop, current: current)[.mail] == .current)
     }
 
     @Test func noServersMeansEveryOneIsMissing() {

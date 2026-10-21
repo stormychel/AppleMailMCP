@@ -307,14 +307,20 @@ enum Registrations {
         let servers = servers as? [String: Any] ?? [:]
         var states: [ServerKind: State] = [:]
         for kind in ServerKind.allCases {
-            guard let server = servers[kind.registrationName] as? [String: Any] else {
+            guard let entry = servers[kind.registrationName] else {
                 states[kind] = .missing
                 continue
             }
+            // Present but malformed is not missing: Register would leave it, and so must the panel.
+            guard let server = entry as? [String: Any] else {
+                states[kind] = .elsewhere("an entry that is not a server")
+                continue
+            }
+            let command = server["command"] as? String ?? "?"
             let args = server["args"] as? [String] ?? []
-            states[kind] = args == ["\(current)/\(kind.script)"]
+            states[kind] = URL(fileURLWithPath: command).lastPathComponent == "node" && args == ["\(current)/\(kind.script)"]
                 ? .current
-                : .elsewhere(([server["command"] as? String ?? "?"] + args).joined(separator: " "))
+                : .elsewhere(([command] + args).joined(separator: " "))
         }
         return states
     }
@@ -332,7 +338,7 @@ enum Registrations {
         guard let claude = claudeCLI() else { throw RegistrationError.noClaude }
         for kind in kinds {
             let script = "\(Paths.current.path)/\(kind.script)"
-            let (ok, output) = runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", "node", script])
+            let (ok, output) = try runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", "node", script])
             guard ok else { throw RegistrationError.failed(kind.title, output) }
         }
     }
@@ -342,32 +348,38 @@ enum Registrations {
     private static func registerInDesktop(_ kinds: [ServerKind]) throws {
         guard let node = nodePath() else { throw RegistrationError.noNode }
         let url = Paths.claudeDesktop
-        var root: [String: Any] = [:]
-        var permissions: Any?
-        // As with the switch file: a file that exists but cannot be parsed is left alone.
-        if FileManager.default.fileExists(atPath: url.path) {
-            let data = try Data(contentsOf: url)
-            guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw RegistrationError.unreadable(url.lastPathComponent)
+        // Desktop rewrites this file itself. The bytes read are compared again just before
+        // replacing it, and a change in between starts the edit over from the new contents.
+        for _ in 0..<3 {
+            let original = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+            var root: [String: Any] = [:]
+            // As with the switch file: a file that exists but cannot be parsed is left alone.
+            if let original {
+                guard let parsed = try? JSONSerialization.jsonObject(with: original) as? [String: Any],
+                      parsed["mcpServers"] == nil || parsed["mcpServers"] is [String: Any]
+                else {
+                    throw RegistrationError.unreadable(url.lastPathComponent)
+                }
+                root = parsed
             }
-            root = parsed
-            permissions = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
+            var servers = root["mcpServers"] as? [String: Any] ?? [:]
+            for kind in kinds where servers[kind.registrationName] == nil {
+                servers[kind.registrationName] = ["command": node, "args": ["\(Paths.current.path)/\(kind.script)"]]
+            }
+            root["mcpServers"] = servers
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            let now = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+            guard now == original else { continue }
+            let permissions = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions]
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (data + Data("\n".utf8)).write(to: url, options: .atomic)
+            // An atomic write is a new file with default permissions; keep the old ones.
+            if let permissions {
+                try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+            }
+            return
         }
-        if root["mcpServers"] != nil && !(root["mcpServers"] is [String: Any]) {
-            throw RegistrationError.unreadable(url.lastPathComponent)
-        }
-        var servers = root["mcpServers"] as? [String: Any] ?? [:]
-        for kind in kinds where servers[kind.registrationName] == nil {
-            servers[kind.registrationName] = ["command": node, "args": ["\(Paths.current.path)/\(kind.script)"]]
-        }
-        root["mcpServers"] = servers
-        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try (data + Data("\n".utf8)).write(to: url, options: .atomic)
-        // An atomic write is a new file with default permissions; keep the old ones.
-        if let permissions {
-            try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
-        }
+        throw RegistrationError.busy(url.lastPathComponent)
     }
 
     static func claudeCLI() -> String? {
@@ -381,15 +393,17 @@ enum Registrations {
     }
 
     enum RegistrationError: LocalizedError {
-        case noClaude, noNode
-        case unreadable(String)
+        case noClaude, noNode, timedOut
+        case unreadable(String), busy(String)
         case failed(String, String)
 
         var errorDescription: String? {
             switch self {
             case .noClaude: "Claude Code's claude command wasn't found in ~/.local/bin, /opt/homebrew/bin or /usr/local/bin."
             case .noNode: "node wasn't found in /opt/homebrew/bin or /usr/local/bin."
+            case .timedOut: "claude mcp add didn't finish within 30 seconds, so it was stopped."
             case .unreadable(let name): "\(name) is not a JSON object with an mcpServers object, so it was left alone."
+            case .busy(let name): "\(name) kept changing while it was being edited. Try again."
             case .failed(let server, let output):
                 "Couldn't register \(server): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
             }
@@ -401,25 +415,38 @@ enum Registrations {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    /// Runs a tool, returning whether it succeeded and what it printed on either stream.
-    private static func runReporting(_ tool: String, _ arguments: [String]) -> (Bool, String) {
+    /// Runs a tool, returning whether it succeeded and what it printed on either stream. Output
+    /// goes to a file rather than a pipe, whose EOF a lingering child could withhold, and a
+    /// tool that runs past the limit is stopped, so a stuck CLI cannot wedge Register.
+    private static func runReporting(_ tool: String, _ arguments: [String], limit: TimeInterval = 30) throws -> (Bool, String) {
+        let log = FileManager.default.temporaryDirectory.appending(path: "applemailmcp-register-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        guard FileManager.default.createFile(atPath: log.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: log)
+        else { return (false, "couldn't create \(log.path)") }
+        defer { try? handle.close() }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
         process.environment = toolEnvironment()
         process.currentDirectoryURL = Paths.home
         process.standardInput = FileHandle.nullDevice
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
+        process.standardOutput = handle
+        process.standardError = handle
         do {
             try process.run()
         } catch {
             return (false, error.localizedDescription)
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus == 0, String(decoding: data, as: UTF8.self))
+        let deadline = Date().addingTimeInterval(limit)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if process.isRunning {
+            process.terminate()
+            throw RegistrationError.timedOut
+        }
+        return (process.terminationStatus == 0, (try? String(contentsOf: log, encoding: .utf8)) ?? "")
     }
 }
 
