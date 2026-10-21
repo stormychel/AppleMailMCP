@@ -44,12 +44,14 @@ import Testing
       109   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/a/b/src/server.ts
       110   501 Tue Oct 21 07:26:46 2026     node --max-old-space-size=512 /Users/m/.local/share/applemail/current/src/messages-server.ts
       111   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts extra
+      112   501 Tue Oct 21 07:26:46 2026     node --eval=setInterval(()=>{},1000) /Users/m/.local/share/applemail/current/src/server.ts
     """
 
     @Test func keepsOnlyThisUsersDeployedNodeServers() {
         let found = ServerProcess.parse(ps, uid: 501, deployRoot: root)
-        #expect(found.map(\.pid) == [101, 102, 108, 110])
-        #expect(found.map(\.kind) == [.mail, .calendar, .reminders, .messages])
+        // 110 and 112 pass options to node, which may be running something else entirely.
+        #expect(found.map(\.pid) == [101, 102, 108])
+        #expect(found.map(\.kind) == [.mail, .calendar, .reminders])
     }
 
     @Test func readsSingleDigitDaysPaddedWithSpaces() throws {
@@ -71,5 +73,16 @@ import Testing
         ]
         RegistrationOverrides.collect(servers, place: "Claude Desktop", into: &found)
         #expect(found == ["APPLECAL_ENABLE_WRITE": ["Claude Desktop"], "APPLEMAIL_CONFIG": ["Claude Desktop"]])
+    }
+}
+
+@Suite struct ReleaseNames {
+    @Test func readsPlainAndSameSecondReleaseNames() throws {
+        let plain = try #require(Release.parse(name: "20261021T052408Z-cc55600"))
+        let again = try #require(Release.parse(name: "20261021T052408Z.2-cc55600"))
+        #expect(plain.sha == "cc55600")
+        #expect(again.sha == "cc55600")
+        #expect(plain.deployed == again.deployed)
+        #expect(Release.parse(name: "garbage") == nil)
     }
 }

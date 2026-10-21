@@ -25,6 +25,8 @@ final class Model {
     var overrides: [String: [String]] = [:]
 
     @ObservationIgnored private var timer: Timer?
+    /// Set when a check is asked for while one runs, so the newer request is not dropped.
+    @ObservationIgnored private var recheckWanted = false
     @ObservationIgnored let repo: URL
 
     init(repo: URL = Model.configuredRepo()) {
@@ -123,14 +125,23 @@ final class Model {
     // MARK: Updates
 
     func checkForUpdate() {
-        guard let sha = release?.sha, !checkingUpdate else { return }
+        guard let sha = release?.sha else { return }
+        guard !checkingUpdate else {
+            recheckWanted = true
+            return
+        }
         checkingUpdate = true
         let repo = repo
         Task.detached {
             let outcome = UpdateCheck.check(repo: repo, deployed: sha)
             await MainActor.run {
-                self.update = outcome
                 self.checkingUpdate = false
+                // A result for a release that is no longer deployed says nothing about this one.
+                if self.release?.sha == sha { self.update = outcome }
+                if self.recheckWanted || self.release?.sha != sha {
+                    self.recheckWanted = false
+                    self.checkForUpdate()
+                }
             }
         }
     }

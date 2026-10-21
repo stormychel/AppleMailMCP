@@ -16,9 +16,14 @@ struct Release: Equatable, Sendable {
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path) else {
             return nil
         }
-        let name = URL(fileURLWithPath: target).lastPathComponent
+        return parse(name: URL(fileURLWithPath: target).lastPathComponent)
+    }
+
+    static func parse(name: String) -> Release? {
         let parts = name.split(separator: "-", maxSplits: 1)
-        guard parts.count == 2, let date = releaseStamp.date(from: String(parts[0])) else { return nil }
+        // deploy.sh names a same-second redeploy "<stamp>.2-<sha>"; the suffix is not part of the time.
+        let stamp = parts.first.map { $0.split(separator: ".").first.map(String.init) ?? "" } ?? ""
+        guard parts.count == 2, let date = releaseStamp.date(from: stamp) else { return nil }
         return Release(sha: String(parts[1]), deployed: date)
     }
 
@@ -54,9 +59,10 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
     /// `ps -o pid=,uid=,lstart=,command=` output, reduced to the deployed servers in it.
     ///
     /// Strict on purpose, because Restart signals what this returns: the process must be this
-    /// user's, its executable must be node, and its last argument must be exactly a server
-    /// script under `current` or one release directory. An editor or `tail` on the same file
-    /// is not node; another user's deployment has another uid and another home.
+    /// user's and its command exactly `node <server script>`, the script under `current` or one
+    /// release directory — how every registration starts a server. An editor or `tail` on the
+    /// same file is not node, node with options (`--eval` among them) may be running something
+    /// else, and another user's deployment has another uid and another home.
     static func parse(_ output: String, uid: uid_t, deployRoot: String) -> [ServerProcess] {
         var found: [ServerProcess] = []
         for line in output.split(separator: "\n") {
@@ -64,9 +70,8 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
             let fields = line.split(separator: " ", maxSplits: 7, omittingEmptySubsequences: true)
             guard fields.count == 8, let pid = Int32(fields[0]), UInt32(fields[1]) == uid else { continue }
             let argv = fields[7].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-            guard let executable = argv.first, URL(fileURLWithPath: executable).lastPathComponent == "node",
-                  let script = argv.last, argv.count >= 2,
-                  argv.dropFirst().dropLast().allSatisfy({ $0.hasPrefix("-") }),
+            guard argv.count == 2, URL(fileURLWithPath: argv[0]).lastPathComponent == "node",
+                  case let script = argv[1],
                   let kind = ServerKind.allCases.first(where: { isDeployed(script, $0, deployRoot) })
             else { continue }
             guard let started = lstart.date(from: fields[2...6].joined(separator: " ")) else { continue }
