@@ -2,3 +2,5 @@ node_modules/
 .DS_Store
 *.log
 helpers/*/build/
+app/.build/
+app/build/

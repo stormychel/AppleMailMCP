@@ -1,0 +1,79 @@
+#!/bin/bash
+#
+#  build.sh
+#  AppleMailMCP
+#
+#  Created by Michel Storms on 21/10/2026.
+#
+#  Builds the menu-bar app into app/build/AppleMailMCP.app and signs it.
+#
+#    app/build.sh                 Developer ID if one is in the keychain, else ad hoc
+#    SIGN_IDENTITY=- app/build.sh ad hoc, for a quick local build
+#
+#  Sparkle checks https://michelstorms.com/applemailmcp/sparkle/appcast.xml, signed
+#  with the "applemailmcp" EdDSA key, as the other apps' feeds are (Info.plist).
+#  SPARKLE_FEED_URL / SPARKLE_PUBLIC_KEY override them, for a test feed; set
+#  either to "" to build with updates off.
+#
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/build"
+bundle="$out/AppleMailMCP.app"
+
+identity="${SIGN_IDENTITY:-}"
+if [ -z "$identity" ]; then
+  identity="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
+  identity="${identity:--}"
+fi
+
+echo "building (release)"
+( cd "$here" && swift build -c release --product AppleMailMCPBar >/dev/null )
+bin="$(cd "$here" && swift build -c release --show-bin-path)"
+framework="$(find "$bin" "$here/.build/artifacts" -name Sparkle.framework -type d -maxdepth 6 2>/dev/null | head -1)"
+[ -n "$framework" ] || { echo "build: Sparkle.framework not found" >&2; exit 1; }
+
+echo "assembling $bundle"
+rm -rf "$bundle"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
+cp "$bin/AppleMailMCPBar" "$bundle/Contents/MacOS/"
+cp "$here/Info.plist" "$bundle/Contents/Info.plist"
+ditto "$framework" "$bundle/Contents/Frameworks/Sparkle.framework"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$bundle/Contents/MacOS/AppleMailMCPBar" 2>/dev/null || true
+
+plist="$bundle/Contents/Info.plist"
+if [ -n "${SPARKLE_FEED_URL+set}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :SUFeedURL $SPARKLE_FEED_URL" "$plist"
+fi
+if [ -n "${SPARKLE_PUBLIC_KEY+set}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_PUBLIC_KEY" "$plist"
+fi
+if [ -n "${VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
+fi
+if [ -n "${BUILD_NUMBER:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist"
+fi
+
+echo "signing with: $identity"
+# Inside out, as Sparkle's documentation lays out: its helpers, then the
+# framework, then the app. Hardened runtime only with a real identity, so a
+# Developer ID build can be notarised: under it an ad hoc app refuses to load
+# its own framework, since ad hoc signatures carry no team to match.
+sign() { codesign --force --timestamp=none --sign "$identity" "$@"; }
+if [ "$identity" != "-" ]; then
+  sign() { codesign --force --timestamp --options runtime --sign "$identity" "$@"; }
+fi
+sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
+for helper in \
+  "$sparkle/Versions/B/XPCServices/Installer.xpc" \
+  "$sparkle/Versions/B/XPCServices/Downloader.xpc" \
+  "$sparkle/Versions/B/Autoupdate" \
+  "$sparkle/Versions/B/Updater.app"; do
+  [ -e "$helper" ] && sign --preserve-metadata=entitlements "$helper"
+done
+sign "$sparkle"
+sign "$bundle"
+codesign --verify --deep --strict "$bundle"
+echo "built $bundle"

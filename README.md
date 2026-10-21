@@ -456,6 +456,34 @@ A deploy exports the revision **from git**, so uncommitted and untracked files c
 
 Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and are immutable; `current` is a symlink. Five are kept so `--rollback` has somewhere to go. Override with `APPLEMAIL_DEPLOY_ROOT` and `APPLEMAIL_KEEP_RELEASES`.
 
+## Menu-bar app
+
+`app/` holds a small SwiftUI menu-bar app (#81). It doesn't run any servers itself; it watches and steers the ones Claude starts.
+
+- **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect.
+- **Switches:** every switch, read from and written to `~/.config/applemail/config.json` (#80). Outgoing and irreversible ones are tagged. Only a literal `true` is shown as on, the same rule the servers use.
+- **Updates:** how far the deployed release is behind `origin/main` in the checkout (`~/Source/AppleMailMCP` by default; move it with `defaults write com.stormychel.applemailmcp repo <path>`), with a **Deploy** button that runs `scripts/deploy.sh`.
+- **Permissions:** shortcuts to the System Settings panes for Full Disk Access, Automation and Calendars. macOS doesn't let one app read or grant another's, and Full Disk Access belongs to whatever starts the servers (Claude or a terminal), not to this app.
+
+```sh
+app/build.sh                      # app/build/AppleMailMCP.app, Developer ID-signed if one is in the keychain
+SIGN_IDENTITY=- app/build.sh      # ad hoc, local only
+open app/build/AppleMailMCP.app
+app/build/AppleMailMCP.app/Contents/MacOS/AppleMailMCPBar --render panel.png   # the panel as a PNG; DARK=1 for dark
+( cd app && swift test )
+```
+
+**Updates to the app itself** come through Sparkle, from `https://michelstorms.com/applemailmcp/sparkle/appcast.xml`, the same michelstorms.com GitHub Pages site the other apps' feeds use. Updates are signed with the app's own EdDSA key, stored in the login keychain under the account `applemailmcp`. Back it up with `app/.build/artifacts/sparkle/Sparkle/bin/generate_keys --account applemailmcp -x <file>` and keep the file somewhere safe: without that key, no installed copy will accept an update. The feed URL is compiled into every copy, so it must never move.
+
+```sh
+app/release.sh --test 1.0.1                  # build, zip, sign, write the appcast; nothing notarised or published
+app/release.sh 1.0.1 -m "What changed"       # notarise, then publish into ~/Source/stormychel.github.io after a y/N prompt
+```
+
+`release.sh` reads the feed's history from the site checkout, after a fast-forward pull, not over HTTP. It numbers the build one above the highest there and refuses a version that's already in it. In the site repo it commits only `applemailmcp/sparkle/`.
+
+**Open at login** is a checkbox in the panel's footer, using `SMAppService`. If macOS wants it approved, the panel says so; switch it on under General → Login Items in System Settings.
+
 ## Claude Code / MCP
 
 ```sh

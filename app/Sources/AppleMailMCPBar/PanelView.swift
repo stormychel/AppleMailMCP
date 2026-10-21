@@ -1,0 +1,425 @@
+//
+//  PanelView.swift
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 21/10/2026.
+//
+
+import SwiftUI
+
+struct PanelView: View {
+    @Bindable var model: Model
+    var updater: AppUpdater?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    servers
+                    switches
+                    updates
+                    permissions
+                }
+            }
+            .scrollIndicators(.never)
+            .frame(maxHeight: 700)
+            .fixedSize(horizontal: false, vertical: true)
+            if let message = model.message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            footer
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 34, height: 34)
+                .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 16, weight: .semibold)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("AppleMailMCP").font(.headline)
+                Text(releaseLine).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            StatusBadge(state: overall)
+        }
+    }
+
+    private var releaseLine: String {
+        guard let release = model.release else { return "Not deployed" }
+        return "\(release.sha) · \(release.deployed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
+    }
+
+    private var overall: StatusBadge.State {
+        if model.release == nil { return .off("Not deployed") }
+        if model.needsRestart { return .attention("Restart needed") }
+        if case .behind = model.update { return .attention("Update ready") }
+        return .ok("Current")
+    }
+
+    // MARK: Servers
+
+    private var servers: some View {
+        Section(title: "Servers", accessory: model.needsRestart ? AnyView(restartButton) : nil) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                ForEach(ServerKind.allCases) { kind in
+                    ServerTile(
+                        kind: kind,
+                        running: model.processes(of: kind).count,
+                        stale: model.processes(of: kind).filter(model.isStale).count,
+                        switchChanged: model.pendingSwitchServers.contains(kind)
+                    )
+                }
+            }
+        }
+    }
+
+    private var restartButton: some View {
+        Button("Restart", systemImage: "arrow.clockwise") { model.restartServers() }
+            .buttonStyle(.borderless)
+            .font(.caption.weight(.medium))
+            .help("Stop servers running old code or old switches. Claude starts them again on next use.")
+    }
+
+    // MARK: Switches
+
+    private var switches: some View {
+        Section(title: "Switches", accessory: AnyView(
+            Button("Config file", systemImage: "doc.text") { model.revealConfig() }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        )) {
+            if let problem = model.configProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            ForEach(ServerKind.allCases.filter { kind in SwitchDef.all.contains { $0.server == kind } }) { kind in
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(kind.title, systemImage: kind.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(SwitchDef.all.filter { $0.server == kind }) { def in
+                        SwitchRow(
+                            def: def,
+                            isOn: Binding(get: { model.isOn(def) }, set: { model.set(def, $0) }),
+                            overriddenIn: model.overrides[def.name] ?? []
+                        )
+                    }
+                }
+                if kind != .reminders { Divider() }
+            }
+            if let places = model.overrides["APPLEMAIL_CONFIG"] {
+                Label("APPLEMAIL_CONFIG is set in \(places.joined(separator: ", ")), so those servers may not read this file.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Text("These are the config file's values. A switch also set in a Claude registration's env uses that instead. Servers pick up a change when they restart.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Updates
+
+    private var updates: some View {
+        Section(title: "Updates") {
+            Row(symbol: "shippingbox.fill", tint: updateTint, title: "Servers") {
+                HStack(spacing: 8) {
+                    if model.deploying || model.checkingUpdate {
+                        ProgressView().controlSize(.small)
+                    }
+                    switch model.update {
+                    case .behind(let count) where !model.deploying:
+                        Text("\(count) new on main").font(.caption).foregroundStyle(.secondary)
+                        Button("Deploy") { model.deploy() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    case .upToDate where !model.deploying:
+                        Text("Up to date").font(.caption).foregroundStyle(.secondary)
+                    case .unknown(let why) where !model.deploying:
+                        Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    default:
+                        EmptyView()
+                    }
+                }
+            }
+            if let line = model.deployLine {
+                Text(line)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            if let updater {
+                Row(symbol: "app.badge.fill", tint: .accentColor, title: "This app") {
+                    Button("Check…") { updater.checkForUpdates() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!updater.canCheck)
+                }
+            }
+        }
+    }
+
+    private var updateTint: Color {
+        switch model.update {
+        case .behind: .orange
+        case .upToDate: .green
+        default: .secondary
+        }
+    }
+
+    // MARK: Permissions
+
+    private var permissions: some View {
+        Section(title: "Permissions") {
+            PermissionRow(
+                symbol: "lock.shield.fill", title: "Full Disk Access",
+                detail: "For Claude or your terminal, not this app",
+                action: { model.openPrivacyPane("Privacy_AllFiles") }
+            )
+            PermissionRow(
+                symbol: "gearshape.2.fill", title: "Automation",
+                detail: "Lets the servers drive Mail, Calendar and Reminders",
+                action: { model.openPrivacyPane("Privacy_Automation") }
+            )
+            PermissionRow(
+                symbol: "calendar.badge.exclamationmark", title: "Calendars",
+                detail: model.deleteHelperBuilt
+                    ? "Full Access, asked for on the first event delete"
+                    : "Delete helper not built in this release",
+                action: { model.openPrivacyPane("Privacy_Calendars") }
+            )
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 14) {
+            Toggle(isOn: Binding(
+                get: { _ = model.loginRevision; return model.opensAtLogin },
+                set: { model.setOpensAtLogin($0) }
+            )) {
+                Text("Open at login")
+            }
+            .toggleStyle(.checkbox)
+            .help(model.loginNeedsApproval ? "Waiting for approval under Login Items in System Settings" : "Start AppleMailMCP when you log in")
+            Spacer()
+            Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
+                model.refresh()
+                model.checkForUpdate()
+            }
+            Spacer()
+            Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
+        }
+        .buttonStyle(.borderless)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+// MARK: - Building blocks
+
+private struct Section<Content: View>: View {
+    let title: String
+    var accessory: AnyView?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title.uppercased())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.6)
+                Spacer()
+                accessory
+            }
+            .padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: 9) {
+                content
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            )
+        }
+    }
+}
+
+private struct ServerTile: View {
+    let kind: ServerKind
+    let running: Int
+    let stale: Int
+    let switchChanged: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: kind.symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(running == 0 ? Color.secondary.opacity(0.55) : dotColor))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(kind.title).font(.callout.weight(.medium))
+                Text(status).font(.caption2).foregroundStyle(stale > 0 || switchChanged ? .orange : .secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+        .help(help)
+    }
+
+    private var dotColor: Color { stale > 0 || switchChanged ? .orange : .green }
+
+    private var status: String {
+        if running == 0 { return "Idle" }
+        if stale > 0 { return "\(stale) on old code" }
+        if switchChanged { return "Switch changed" }
+        return running == 1 ? "1 running" : "\(running) running"
+    }
+
+    private var help: String {
+        if running == 0 { return "Not running. Claude starts it when a session uses it." }
+        if stale > 0 { return "Started before the current release. Restart to run the new code." }
+        if switchChanged { return "Started before the config file changed. Restart to apply the switches." }
+        return "\(running) process\(running == 1 ? "" : "es"), one per Claude session that uses it."
+    }
+}
+
+private struct SwitchRow: View {
+    let def: SwitchDef
+    @Binding var isOn: Bool
+    var overriddenIn: [String] = []
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(def.title)
+                    if let tag = def.risk.tag {
+                        Pill(text: tag, color: def.risk == .irreversible ? .red : .orange)
+                    }
+                }
+                Text(def.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !overriddenIn.isEmpty {
+                    Label("Overridden by env in \(overriddenIn.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+        }
+    }
+}
+
+private struct Row<Trailing: View>: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(tint.opacity(0.85)))
+            Text(title)
+            Spacer(minLength: 6)
+            trailing
+        }
+    }
+}
+
+private struct PermissionRow: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).foregroundStyle(.primary)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "arrow.up.forward.square")
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open in System Settings")
+    }
+}
+
+struct Pill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+}
+
+struct StatusBadge: View {
+    enum State {
+        case ok(String), attention(String), off(String)
+    }
+
+    let state: State
+
+    var body: some View {
+        let (text, color): (String, Color) = switch state {
+        case .ok(let text): (text, .green)
+        case .attention(let text): (text, .orange)
+        case .off(let text): (text, .secondary)
+        }
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text).font(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(color.opacity(0.13)))
+    }
+}

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>AppleMailMCP</string>
+	<key>CFBundleExecutable</key>
+	<string>AppleMailMCPBar</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.stormychel.applemailmcp</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>AppleMailMCP</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Michel Storms</string>
+	<key>SUEnableInstallerLauncherService</key>
+	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://michelstorms.com/applemailmcp/sparkle/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>y7CbIPDoxmLrylJX4kJ5SHWnMajnAenQNblOGQaqXo8=</string>
+</dict>
+</plist>
