@@ -238,6 +238,21 @@ if target.hasAttendees && (target.organizer == nil || target.organizer?.isCurren
     fail("organiser", "That occurrence of \(uid) has attendees and you organise it (or its organiser is unknown); deleting it would send cancellations. Nothing was deleted.")
 }
 
+// future and series also remove every changed occurrence after the target,
+// each of which can be a meeting of its own. EventKit searches at most four
+// years at a time, so that is how far ahead this looks; the Node side has
+// already checked every changed occurrence the index knows of.
+if ekSpan == .futureEvents, let from = target.startDate {
+    let ahead = store.predicateForEvents(withStart: from, end: from.addingTimeInterval(4 * 365 * 86400), calendars: [event.calendar])
+    let meeting = store.events(matching: ahead).first {
+        $0.calendarItemIdentifier == uid && $0.isDetached && $0.hasAttendees
+            && ($0.organizer == nil || $0.organizer?.isCurrentUser == true)
+    }
+    if let meeting {
+        fail("organiser", "A changed occurrence of \(uid) on \(describe(meeting.startDate, allDay: meeting.isAllDay)) has attendees and you organise it (or its organiser is unknown); span \(span) would delete it and send cancellations. Nothing was deleted.")
+    }
+}
+
 let summary: [String: Any] = [
     "uid": uid,
     "title": target.title ?? "",

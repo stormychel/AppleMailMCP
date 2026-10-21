@@ -114,17 +114,11 @@ export function deleteEvent(
   if (!event.start) {
     throw new Error(`Event ${uid} has no start to check it by, so it is not deleted.`);
   }
-  if (event["has-attendees"]) {
-    const organiser = row.organizer_id
-      ? index.get<{ is_self: number | null }>(`SELECT is_self FROM Participant WHERE ROWID = ?`, [row.organizer_id])
-      : undefined;
-    if (!organiser || organiser.is_self === 1) {
-      throw new Error(
-        `Event ${uid} ("${event.title}") has attendees and you organise it` +
-          (organiser ? "" : ", or its organiser is unknown") +
-          ": deleting it sends everyone a cancellation, which cannot be taken back. Delete it in Calendar if you mean it.",
-      );
-    }
+  if (event["has-attendees"] && wouldCancel(index, row.organizer_id)) {
+    throw new Error(
+      `Event ${uid} ("${event.title}") has attendees and you organise it, or its organiser is unknown: ` +
+        "deleting it sends everyone a cancellation, which cannot be taken back. Delete it in Calendar if you mean it.",
+    );
   }
 
   const recurring = event.recurring;
@@ -139,6 +133,21 @@ export function deleteEvent(
   }
   const span = request.span ?? "single";
   const occurrence = request.occurrence?.trim() || null;
+  // future and series take the changed occurrences with them, and one of
+  // those can be a meeting of its own. Which of them lie after a given date is
+  // not known here, so for future every one counts.
+  if (span === "future" || span === "series") {
+    const changed = index.all<{ organizer_id: number | null }>(
+      `SELECT organizer_id FROM CalendarItem WHERE orig_item_id = ? AND entity_type = ${EVENT_ENTITY_TYPE} AND has_attendees = 1`,
+      [row.id],
+    );
+    if (changed.some((occ) => wouldCancel(index, occ.organizer_id))) {
+      throw new Error(
+        `A changed occurrence of ${uid} ("${event.title}") has attendees and you organise it, or its organiser is ` +
+          `unknown: span ${span} would delete it and send cancellations. Nothing was deleted.`,
+      );
+    }
+  }
   if (span === "occurrence" || span === "future") {
     if (!occurrence) {
       throw new Error(`span ${span} needs occurrence: that occurrence's start, as search_events prints it.`);
@@ -195,6 +204,17 @@ export function deleteEvent(
         : `Deleted (${span}). There is no undo: Calendar has no trash for events, and the deletion syncs to every device on the account.`,
     removedStart: answer.start,
   };
+}
+
+/**
+ * Whether deleting an item with attendees would send cancellations: it does
+ * when the user organises it, and an organiser the index cannot name is
+ * treated the same rather than assumed to be someone else.
+ */
+function wouldCancel(index: ReadOnlyIndex, organizerId: number | null): boolean {
+  if (!organizerId) return true;
+  const organiser = index.get<{ is_self: number | null }>(`SELECT is_self FROM Participant WHERE ROWID = ?`, [organizerId]);
+  return !organiser || organiser.is_self === 1;
 }
 
 /** spawn errors that mean the helper process never ran. */

@@ -38,10 +38,16 @@ const scratch = mkdtempSync(join(tmpdir(), "applecal-delete-"));
       (23, 'Moved standup', ${apple("2026-09-09T13:00:00Z")}, 'UTC', ${apple("2026-09-09T14:00:00Z")}, 'UTC', 0, 1,
         NULL, 1, 0, 0, 0, 0, 'UID-DETACHED', 2);
     UPDATE CalendarItem SET orig_item_id = ${EVENT_IDS.weeklySync} WHERE ROWID = 23;
+    -- A changed occurrence of the sprint review that became a meeting the user organises.
+    INSERT INTO CalendarItem (ROWID, summary, start_date, start_tz, end_date, end_tz, all_day, calendar_id,
+      organizer_id, status, hidden, has_recurrences, has_attachment, has_attendees, UUID, entity_type, orig_item_id)
+    VALUES (24, 'Sprint review with client', ${apple("2026-09-30T09:00:00Z")}, 'UTC', ${apple("2026-09-30T10:00:00Z")}, 'UTC',
+      0, 1, 22, 1, 0, 0, 0, 1, 'UID-SPRINT-CHANGED', 2, ${EVENT_IDS.sprintReview});
     INSERT INTO Identity (rowid, display_name, address) VALUES (20, 'Boss', 'boss@example.com');
     INSERT INTO Participant (ROWID, entity_type, type, status, role, identity_id, owner_id, email, is_self)
       VALUES (20, 2, 1, 1, 1, 20, 20, 'boss@example.com', 0),
-             (21, 2, 1, 0, 1, 1, 20, 'ada@example.com', 1);
+             (21, 2, 1, 0, 1, 1, 20, 'ada@example.com', 1),
+             (22, 2, 1, 0, 1, 1, 24, 'ada@example.com', 1);
   `);
   db.close();
 }
@@ -155,6 +161,19 @@ describe("deleteEvent, against the read path (#42)", () => {
 
   it("refuses a meeting the user organises, since deleting it sends cancellations", () => {
     assert.throws(() => dry({ uid: "UID-STANDUP" }), /you organise it.*cancellation/);
+  });
+
+  it("refuses future and series when a changed occurrence is a meeting the user organises", () => {
+    for (const span of ["series", "future"] as const) {
+      const occurrence = span === "future" ? "2026-09-23T09:00:00.000Z" : undefined;
+      assert.throws(
+        () => dry({ uid: "UID-SPRINT", span, occurrence }),
+        /changed occurrence of UID-SPRINT.*send cancellations/,
+        span,
+      );
+    }
+    // One untouched occurrence takes no changed occurrence with it.
+    assert.equal(dry({ uid: "UID-SPRINT", span: "occurrence", occurrence: "2026-09-23T09:00:00.000Z" }).span, "occurrence");
   });
 
   it("allows a meeting someone else organises", () => {
