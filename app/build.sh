@@ -45,6 +45,8 @@ rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
 cp "$bin/AppleMailMCPBar" "$bundle/Contents/MacOS/"
 cp "$here/Info.plist" "$bundle/Contents/Info.plist"
+mkdir -p "$bundle/Contents/Resources"
+cp "$here/Resources/"* "$bundle/Contents/Resources/"
 ditto "$framework" "$bundle/Contents/Frameworks/Sparkle.framework"
 if [ "${NO_SERVER:-0}" != "1" ]; then
   "$here/bundle-server.sh" "$bundle/Contents/Resources/server"

@@ -1,0 +1,19 @@
+AppleMailMCP: License Agreement
+
+By installing or using AppleMailMCP ("the Software") you agree to these terms.
+
+1. License. Your purchase gives you a personal, non-transferable license to use the Software on up to three Macs that you own or control. Updates published for the Software are included for as long as they are offered.
+
+2. Restrictions. You may not resell, rent, sublicense or redistribute the Software or your license key, or share the key with others.
+
+3. Your data. The Software runs on your Mac. It reads your Mail, Calendar, Messages, Reminders and Notes data only to answer requests from the Claude apps you connect it to, and it changes data only through the switches you turn on yourself. What Claude does with the data it receives is governed by your agreement with Anthropic, not by these terms.
+
+4. No warranty. The Software is provided "as is", without warranty of any kind. Apple may change how its apps store data at any time, which can stop parts of the Software from working until an update follows.
+
+5. Limitation of liability. To the extent the law allows, the author is not liable for any indirect, incidental or consequential damages, or for loss of data, arising from the use of the Software. The author's total liability is limited to the amount you paid for it.
+
+6. Refunds. Refunds follow the policy stated on the product page at the time of purchase.
+
+AppleMailMCP is not affiliated with or endorsed by Apple Inc. or Anthropic PBC. Apple, Mail, Calendar, Messages, Reminders and Notes are trademarks of Apple Inc. Claude is a trademark of Anthropic PBC.
+
+© 2026 Michel Storms
