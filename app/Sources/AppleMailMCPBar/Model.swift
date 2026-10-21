@@ -1,0 +1,188 @@
+//
+//  Model.swift
+//  AppleMailMCP
+//
+//  Created by Michel Storms on 21/10/2026.
+//
+
+import AppKit
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class Model {
+    var release: Release?
+    var processes: [ServerProcess] = []
+    var switches: [String: Bool] = [:]
+    var configModified: Date?
+    var configProblem: String?
+    var update: UpdateCheck.Outcome?
+    var checkingUpdate = false
+    var deploying = false
+    var deployLine: String?
+    var message: String?
+
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored let repo: URL
+
+    init(repo: URL = Model.configuredRepo()) {
+        self.repo = repo
+    }
+
+    /// The working copy deploy.sh publishes from; `defaults write com.stormychel.applemailmcp repo <path>` to move it.
+    nonisolated static func configuredRepo() -> URL {
+        if let path = UserDefaults.standard.string(forKey: "repo"), !path.isEmpty {
+            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        }
+        return Paths.defaultRepo
+    }
+
+    func start() {
+        refresh()
+        checkForUpdate()
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    func refresh() {
+        release = Release.read()
+        processes = ServerProcess.scan()
+        let config = ConfigFile.read()
+        switches = config.switches
+        configModified = config.modified
+        configProblem = config.problem
+    }
+
+    // MARK: Servers
+
+    func processes(of kind: ServerKind) -> [ServerProcess] {
+        processes.filter { $0.kind == kind }
+    }
+
+    /// Started before the deployed release, so still running the code it replaced.
+    func isStale(_ process: ServerProcess) -> Bool {
+        guard let release else { return false }
+        return process.started < release.deployed
+    }
+
+    /// Started before the config file last changed, so still running with the switches it had.
+    func missesConfig(_ process: ServerProcess) -> Bool {
+        guard let configModified, SwitchDef.all.contains(where: { $0.server == process.kind }) else { return false }
+        return process.started < configModified
+    }
+
+    var staleCount: Int { processes.filter(isStale).count }
+
+    /// Servers whose switches changed in the file after they started.
+    var pendingSwitchServers: Set<ServerKind> {
+        Set(processes.filter(missesConfig).map(\.kind))
+    }
+
+    var needsRestart: Bool { staleCount > 0 || !pendingSwitchServers.isEmpty }
+
+    /// Ends the server processes. Claude starts a server again on its next use, though a session
+    /// that already lost one may need /mcp to reconnect it.
+    func restartServers() {
+        let targets = processes.filter { isStale($0) || missesConfig($0) }
+        for process in targets {
+            kill(process.pid, SIGTERM)
+        }
+        message = targets.isEmpty
+            ? "Every server is already current."
+            : "Stopped \(targets.count) server\(targets.count == 1 ? "" : "s"). Claude starts them again on next use; in an open session, /mcp reconnects one."
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            refresh()
+        }
+    }
+
+    // MARK: Switches
+
+    func isOn(_ def: SwitchDef) -> Bool { switches[def.name] ?? false }
+
+    func set(_ def: SwitchDef, _ enabled: Bool) {
+        do {
+            try ConfigFile.write(def.name, enabled)
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+        refresh()
+    }
+
+    // MARK: Updates
+
+    func checkForUpdate() {
+        guard let sha = release?.sha, !checkingUpdate else { return }
+        checkingUpdate = true
+        let repo = repo
+        Task.detached {
+            let outcome = UpdateCheck.check(repo: repo, deployed: sha)
+            await MainActor.run {
+                self.update = outcome
+                self.checkingUpdate = false
+            }
+        }
+    }
+
+    /// Runs the checkout's deploy.sh, which tests and smoke-checks a release before flipping `current`.
+    func deploy() {
+        guard !deploying else { return }
+        deploying = true
+        deployLine = "Starting deploy…"
+        let script = repo.appending(path: "scripts/deploy.sh").path
+        Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [script]
+            process.environment = toolEnvironment()
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let text = String(decoding: handle.availableData, as: UTF8.self)
+                let last = text.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) }
+                guard let last, !last.isEmpty else { return }
+                Task { @MainActor in self.deployLine = last }
+            }
+            var status: Int32 = -1
+            do {
+                try process.run()
+                process.waitUntilExit()
+                status = process.terminationStatus
+            } catch {}
+            pipe.fileHandleForReading.readabilityHandler = nil
+            await MainActor.run {
+                self.deploying = false
+                self.refresh()
+                if status == 0 {
+                    self.deployLine = "Deployed \(self.release?.sha ?? "")."
+                    self.update = .upToDate
+                } else {
+                    self.deployLine = "Deploy failed (\(status)). Run scripts/deploy.sh in Terminal for the full log."
+                }
+            }
+        }
+    }
+
+    // MARK: Elsewhere
+
+    func openPrivacyPane(_ anchor: String) {
+        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!
+        NSWorkspace.shared.open(url)
+    }
+
+    func revealConfig() {
+        if FileManager.default.fileExists(atPath: Paths.config.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([Paths.config])
+        } else {
+            NSWorkspace.shared.open(Paths.config.deletingLastPathComponent().deletingLastPathComponent())
+        }
+    }
+
+    var deleteHelperBuilt: Bool {
+        FileManager.default.isExecutableFile(atPath: Paths.deleteHelper.path)
+    }
+}
