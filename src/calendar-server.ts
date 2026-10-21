@@ -14,6 +14,7 @@ import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { openCalendarSession, type CalendarSession } from "./calendar/session.ts";
 import { createEvent, writeEnabled, WRITE_ENV } from "./calendar/write.ts";
+import { DELETE_ENV, deleteEnabled, deleteEvent } from "./calendar/delete.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
 export const MCP_MAX_LIMIT = 50;
@@ -33,11 +34,20 @@ const WRITES = {
   openWorldHint: false,
 } as const;
 
+const DELETES = {
+  readOnlyHint: false,
+  // The first verb here that removes something, with no undo: Calendar keeps
+  // no trash for events, and the deletion syncs to every device (#42).
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
 const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 
 export function createCalendarServer(
   sessionFactory: () => CalendarSession = () => openCalendarSession(),
-  options: { enableWrite?: boolean; osascriptPath?: string } = {},
+  options: { enableWrite?: boolean; enableDelete?: boolean; osascriptPath?: string; deleteHelperPath?: string } = {},
 ): McpServer {
   const server = new McpServer({
     name: "applecalendar",
@@ -175,6 +185,44 @@ export function createCalendarServer(
     );
   }
 
+  // Its own gate (#42): enabling create_event does not enable this.
+  if (options.enableDelete ?? deleteEnabled()) {
+    server.registerTool(
+      "delete_event",
+      {
+        title: "Delete Event",
+        description:
+          "Deletes one event through EventKit. THERE IS NO UNDO: Calendar has no trash for events, and the " +
+          "deletion syncs to iCloud and every device on the account. The event is named only by the uid " +
+          "get_event or search_events returned. A repeating event needs span — occurrence (one, with its " +
+          "date), future (that one and all later ones) or series (all of them); there is no default. Refused " +
+          "for a meeting with attendees that you organise, since deleting it sends cancellations. Run dryRun " +
+          "first to see exactly what would go.",
+        inputSchema: {
+          uid: z.string().describe("The event's uid from get_event or search_events — never a title or a date"),
+          span: z
+            .enum(["occurrence", "future", "series"])
+            .optional()
+            .describe("Required for a repeating event, refused for one that does not repeat"),
+          occurrence: z
+            .string()
+            .optional()
+            .describe("For span occurrence or future: that occurrence's start exactly as search_events prints it"),
+          dryRun: z.boolean().optional().describe("Resolve and check against the local store, delete nothing"),
+        },
+        annotations: DELETES,
+      },
+      async (args) =>
+        withSession((session) =>
+          deleteEvent(
+            session.index,
+            { uid: args.uid, span: args.span, occurrence: args.occurrence },
+            { dryRun: args.dryRun === true, helperPath: options.deleteHelperPath },
+          ),
+        ),
+    );
+  }
+
   return server;
 }
 
@@ -192,7 +240,7 @@ export async function startStdioServer(): Promise<void> {
   await server.connect(transport);
 }
 
-export { WRITE_ENV };
+export { DELETE_ENV, WRITE_ENV };
 
 const entry = basename(process.argv[1] ?? "");
 if (entry === "calendar-server.ts" || entry === "calendar-server.js") {
