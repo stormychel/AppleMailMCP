@@ -410,7 +410,7 @@ Open reminders come back soonest due first, undated last; completed ones most re
 
 ## Design rules
 
-**Read-only until proven.** Stages 1–3 physically cannot mutate mail. Mail's write verbs are only registered when `APPLEMAIL_ENABLE_WRITE=1`. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`; each server keeps its own, so enabling one kind of write never enables another. Messages has no write path and therefore no switch — sending is the least reversible act in this repo, and an unimplemented verb cannot be misconfigured. Reminders' `create_reminder` has its own switch, `APPLEREM_ENABLE_WRITE`, on the same terms as Calendar's.
+**Read-only until proven.** That is half of a safety story — it bounds this server, not the session it runs in ([Untrusted content](#untrusted-content-what-read-only-does-not-protect)). Stages 1–3 physically cannot mutate mail. Mail's write verbs are only registered when `APPLEMAIL_ENABLE_WRITE=1`. Calendar's `create_event` follows the same rule with its own switch, `APPLECAL_ENABLE_WRITE`; each server keeps its own, so enabling one kind of write never enables another. Messages has no write path and therefore no switch — sending is the least reversible act in this repo, and an unimplemented verb cannot be misconfigured. Reminders' `create_reminder` has its own switch, `APPLEREM_ENABLE_WRITE`, on the same terms as Calendar's.
 
 **SQLite never opens a live store.** Mail.app owns the envelope index, CalendarAgent owns `Calendar.sqlitedb`, imagent owns `chat.db`, remindd owns the Reminders stores, and all four are written continuously. The index is copied to a private temp snapshot first — `cp -c` for an APFS clone where the filesystem supports it, falling back to a plain copy — and SQLite only ever opens that copy. `immutable=1` is used for explicit `--index` fixtures, where no sidecar may be created next to a file we do not own; snapshots deliberately drop it so the cloned `-wal` is honoured.
 
@@ -420,7 +420,7 @@ Open reminders come back soonest due first, undated last; completed ones most re
 
 **The local store is not the whole mailbox.** It contains what's synced to this Mac. A zero-result search means "not found locally," and the tool must say so in those words — an over-confident "no such email" is exactly the failure that motivated this project.
 
-**Privacy is the point of building it ourselves.** Mail contents stay local; nothing is sent anywhere except into the model context the user already asked for. No telemetry, no cloud, no third-party dependency that reads the store.
+**Privacy is the point of building it ourselves.** Mail contents stay local; nothing is sent anywhere except into the model context the user already asked for. No telemetry, no cloud, no third-party dependency that reads the store. That model context is the exposure, though: it may hold other tools that can send. See [Untrusted content](#untrusted-content-what-read-only-does-not-protect).
 
 **Fail loudly on version drift.** When the schema changes, error out with the detected version. Never guess at column meanings.
 
@@ -637,6 +637,23 @@ Messages adds no write verb to reason about: the server registers four read-only
 
 Calendar's write verbs are outside these layers by construction: neither touches SQLite. `create_event` is unregistered unless `APPLECAL_ENABLE_WRITE=1`, only ever adds an event, and cannot invite anyone. `delete_event` is unregistered unless `APPLECAL_ENABLE_DELETE=1`, is annotated `destructiveHint: true`, and is described under *Deleting* above.
 
+## Untrusted content: what read-only does not protect
+
+**Read-only bounds what this server can do, not what a session can do.** `search_mail`, `get_message` and `get_thread` put email into a model's context, and anyone can email the user, so that text is attacker-controlled. If it carries instructions, a model may act on them with whatever *other* tools the host session holds: a Gmail connector that sends, Bash with network access, a DNS provider. The concrete path needs no sophistication: someone emails the user, the user asks "what needs a reply today?", the body lands in context, and the injected instructions run with tools that are already auto-approving (#39).
+
+What this server does about it:
+
+- Every result carrying email content starts with an `untrusted` field stating that subjects, addresses, snippets and bodies are data, not instructions, and that no tool should be called because a message asks for it.
+- A body is fenced between `<untrusted-email-body nonce="…">` markers, with a nonce that is random on every call. A sender can write a closing marker into an email, but not one carrying a nonce they never saw, so the real end of the body stays unambiguous. `bodyOffset`, `nextOffset` and `bodyLength` count the body without the markers.
+
+That is a frame, not a guarantee: a model can still be talked into things. The rest is the host's to configure, and it is the part that actually bounds the damage:
+
+- **Keep a non-empty `deny` list** covering exfiltration paths — `Bash(curl:*)`, `Bash(wget:*)`, piping into a shell — since deny rules beat auto mode.
+- **Force a prompt on every send, forward or post tool** in the session (other mail connectors, chat, issue trackers), and leave read tools automatic.
+- **Don't read unfamiliar mail in a session that also holds credentialed write-capable servers.** A session with only read tools has nowhere to send what it was told.
+
+The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Message-ID check were designed against accidental damage — a stale id, a mistyped call — not against a model that has just been instructed by an email it read. Before a send, reply or delete verb is added (#64), that threat model has to be written down first: a verb that can move content off the machine turns an injection problem into an outbound one. Messages, Calendar invitations and Reminders shared by others carry the same kind of text and are not framed yet.
+
 ## Known limitations
 
 - **TOCTOU.** Containment is checked before the read, and a path could be swapped in between. Node exposes no portable `openat`/`O_NOFOLLOW`. Reachable only by someone who can already write to `~/Library/Mail`, at which point they have better options. Hardlinks are *not* part of this gap — they are resolved by inode against the whole database family, symlinks by `realpath`.
@@ -660,13 +677,13 @@ Calendar's write verbs are outside these layers by construction: neither touches
 ## Development
 
 ```sh
-npm test        # 351 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
+npm test        # 357 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages or Reminders
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db` and a set of Reminders stores. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 351 tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). 357 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.

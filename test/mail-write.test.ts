@@ -98,6 +98,43 @@ describe("mail write gate (#23)", () => {
     }
   });
 
+  it("frames write results as untrusted, since they echo the sender's Message-ID (#39)", async () => {
+    const { client } = await tools(true);
+    try {
+      for (const [name, args] of [
+        ["flag_message", { id: 10, flagged: true, dryRun: true }],
+        ["mark_read", { id: 10, read: true, dryRun: true }],
+        ["move_to_mailbox", { id: 10, mailbox: "imap://AAA-111/Sent%20Messages", dryRun: true }],
+        ["flag_message", { id: 10, flagged: true, color: "green", dryRun: true }],
+        ["mark_junk", { id: 10, junk: true, dryRun: true }],
+        ["move_to_trash", { ids: [10], dryRun: true }],
+      ] as const) {
+        const result = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] };
+        assert.equal(Object.keys(JSON.parse(result.content[0].text))[0], "untrusted", name);
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("frames compose_draft results and errors as untrusted, since they can carry copied email text (#39)", async () => {
+    const server = createMailServer(open, { enableWrite: false, enableCompose: true });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "compose-untrusted", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      for (const args of [
+        { to: ["a@example.com"], subject: "Hi", body: "text", dryRun: true },
+        { to: ["not an address"], dryRun: true },
+      ]) {
+        const result = (await client.callTool({ name: "compose_draft", arguments: args })) as { content: { text: string }[] };
+        assert.equal(Object.keys(JSON.parse(result.content[0].text))[0], "untrusted", JSON.stringify(args));
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it("registers flag_message, mark_read, move_to_mailbox and move_to_trash when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {
