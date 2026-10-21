@@ -86,3 +86,55 @@ import Testing
         #expect(Release.parse(name: "garbage") == nil)
     }
 }
+
+@Suite struct DeployFailures {
+    @Test func readsDeploysOwnErrorLineAndItsDetail() {
+        let out = """
+          exporting origin/main (2b98550)
+        deploy: warning: the calendar delete helper did not build; delete_event will refuse until it does
+          running tests against the staged copy
+        deploy: tests failed; not deploying 2b98550
+            not ok 12 - refuses a stale id
+            # fail 1
+        """
+        #expect(DeployLog.failure(in: out) == "tests failed; not deploying 2b98550\nnot ok 12 - refuses a stale id\n# fail 1")
+    }
+
+    @Test func aWarningAloneIsNotTheFailure() {
+        #expect(DeployLog.failure(in: "deploy: warning: no swiftc\n") == nil)
+        #expect(DeployLog.failure(in: "deploy: another deploy is in progress. If none is, remove /x\n")
+            == "another deploy is in progress. If none is, remove /x")
+    }
+}
+
+@Suite struct DeployRun {
+    /// A failing deploy.sh that leaves a child holding its output open: the panel must still
+    /// finish, keep the log, and show the script's own error line.
+    @MainActor @Test func finishesAndReportsTheErrorEvenWithAChildStillRunning() async throws {
+        let repo = FileManager.default.temporaryDirectory.appending(path: "amm-deploy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo.appending(path: "scripts"), withIntermediateDirectories: true)
+        let script = repo.appending(path: "scripts/deploy.sh")
+        try """
+        #!/bin/bash
+        echo "  exporting origin/main (abc1234)"
+        sleep 30 &
+        printf 'deploy: tests failed; not deploying abc1234\\n    not ok 3 - something\\n' >&2
+        exit 1
+        """.write(to: script, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        let model = Model(repo: repo)
+        let started = Date()
+        model.deploy()
+        while model.deploying {
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(Date().timeIntervalSince(started) < 10, "deploy never finished")
+            if Date().timeIntervalSince(started) > 10 { return }
+        }
+        #expect(model.deployLine == "tests failed; not deploying abc1234\nnot ok 3 - something")
+        let log = try #require(model.deployLog)
+        let text = try String(contentsOf: log, encoding: .utf8)
+        #expect(text.contains("exporting origin/main"))
+        try? FileManager.default.removeItem(at: log)
+    }
+}

@@ -159,7 +159,14 @@ struct PanelView: View {
                 Text(line)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(5)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.deployLog != nil, !model.deploying {
+                    Button("Show log", systemImage: "doc.text.magnifyingglass") { model.showDeployLog() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
             }
             if let updater {
                 Row(symbol: "app.badge.fill", tint: .accentColor, title: "This app") {

@@ -154,33 +154,51 @@ final class Model {
         }
     }
 
+    /// The full output of the last deploy, kept so a failure can be read after the fact (#84).
+    var deployLog: URL?
+
     /// Runs the checkout's deploy.sh, which tests and smoke-checks a release before flipping `current`.
     func deploy() {
         guard !deploying else { return }
         deploying = true
         deployLine = "Starting deploy…"
         let script = repo.appending(path: "scripts/deploy.sh").path
+        let log = DeployLog.makeURL()
+        deployLog = log
         Task.detached {
+            // Straight into the log file rather than through a pipe: a pipe would have to be
+            // drained to EOF, which a leftover child of deploy.sh holding it open can withhold
+            // forever, and its callbacks race the final read. A file needs neither.
+            guard let handle = DeployLog.create(log) else {
+                await MainActor.run {
+                    self.deploying = false
+                    self.deployLine = "Couldn't create the deploy log at \(log.path)."
+                }
+                return
+            }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = [script]
             process.environment = toolEnvironment()
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let text = String(decoding: handle.availableData, as: UTF8.self)
-                let last = text.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) }
-                guard let last, !last.isEmpty else { return }
-                Task { @MainActor in self.deployLine = last }
-            }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = handle
+            process.standardError = handle
             var status: Int32 = -1
+            var launchError: String?
             do {
                 try process.run()
-                process.waitUntilExit()
+                while process.isRunning {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if let last = DeployLog.lastLine(of: log) {
+                        await MainActor.run { self.deployLine = last }
+                    }
+                }
                 status = process.terminationStatus
-            } catch {}
-            pipe.fileHandleForReading.readabilityHandler = nil
+            } catch {
+                launchError = error.localizedDescription
+            }
+            try? handle.close()
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
             await MainActor.run {
                 self.deploying = false
                 self.refresh()
@@ -190,11 +208,18 @@ final class Model {
                     // "up to date" is only claimed after a fresh comparison.
                     self.update = nil
                     self.checkForUpdate()
+                } else if let launchError {
+                    self.deployLine = "Couldn't start deploy.sh: \(launchError)"
                 } else {
-                    self.deployLine = "Deploy failed (\(status)). Run scripts/deploy.sh in Terminal for the full log."
+                    self.deployLine = DeployLog.failure(in: text) ?? "Deploy failed (exit \(status)) with no error line; see the log."
                 }
             }
         }
+    }
+
+    func showDeployLog() {
+        guard let deployLog else { return }
+        NSWorkspace.shared.open(deployLog)
     }
 
     // MARK: Elsewhere
