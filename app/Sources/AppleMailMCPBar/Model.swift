@@ -68,13 +68,20 @@ final class Model {
     /// Started before the deployed release, so still running the code it replaced.
     func isStale(_ process: ServerProcess) -> Bool {
         guard let release else { return false }
-        return process.started < release.deployed
+        return process.started < wholeSecond(release.deployed)
     }
 
     /// Started before the config file last changed, so still running with the switches it had.
     func missesConfig(_ process: ServerProcess) -> Bool {
         guard let configModified, SwitchDef.all.contains(where: { $0.server == process.kind }) else { return false }
-        return process.started < configModified
+        return process.started < wholeSecond(configModified)
+    }
+
+    /// ps reports start times to the second while file times carry fractions, so a server
+    /// started in the same second as the change would compare as older. Within that second
+    /// it is left alone: a restart it didn't need is worse than one it is shown to need.
+    private func wholeSecond(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
     }
 
     var staleCount: Int { processes.filter(isStale).count }
