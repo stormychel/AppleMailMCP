@@ -484,7 +484,7 @@ Claude Code, Claude Desktop and GrokBotMCP on the mini then all read the same fi
 
 - **A set environment variable wins**, even an empty one. Existing `-e` registrations keep working, and the deploy smoke check still forces every switch off.
 - **Only `true` turns a switch on.** A missing, unreadable or malformed file leaves everything off.
-- **A change takes effect when a server starts.** Write tools are registered at startup, so restart the servers after editing the file.
+- **A change takes effect when a server starts.** Write tools are registered at startup, so restart the servers after editing the file. The exception is `APPLEMAIL_LAUNCH`, which registers no tool and is read on each Mail call, so it applies immediately.
 - `APPLEMAIL_CONFIG=<path>` points somewhere else. `APPLEMAIL_CONFIG=` (empty) ignores the file, which is what the test suite does.
 
 `node src/cli.ts switches` prints each switch's value and where it came from (`env`, `file` or `default`), along with any problem with the file.

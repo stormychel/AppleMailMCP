@@ -127,16 +127,19 @@ export type MailRunOptions = Omit<RunOptions, "app" | "explain"> & {
  */
 export function runMailScript(script: string, args: string[], options: MailRunOptions & { explain?: (message: string) => string | null } = {}): string | null {
   const { isMailRunning, env, explain, ...runOptions } = options;
+  // Read once per call: the switch can come from the config file (#80), which
+  // may change between two reads, and the check and the script must agree.
+  const allowLaunch = launchEnabled(env);
   const running = isMailRunning ? isMailRunning() : appIsRunning("Mail");
-  if (!running && !launchEnabled(env)) {
+  if (!running && !allowLaunch) {
     throw new Error(
-      `Mail.app is not running, so this cannot be done. Open Mail and retry, or set ${LAUNCH_ENV}=1 to let ` +
+      `Mail.app is not running, so this cannot be done. Open Mail and retry, or set ${LAUNCH_ENV}=1 (or in the config file) to let ` +
         "this tool launch it — which also starts a sync.",
     );
   }
   // A boolean this code computes, never caller text, so writing it into the
   // script cannot inject anything.
-  const prelude = `property allowLaunch : ${launchEnabled(env) ? "true" : "false"}\n`;
+  const prelude = `property allowLaunch : ${allowLaunch ? "true" : "false"}\n`;
   return runOsascript(prelude + script + REQUIRE_MAIL_HANDLER, args, {
     ...runOptions,
     app: "Mail",
