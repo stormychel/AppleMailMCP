@@ -246,14 +246,12 @@ if target.hasAttendees && (target.organizer == nil || target.organizer?.isCurren
 // any date; this catches ones EventKit has gained since.
 if ekSpan == .futureEvents, let from = target.startDate {
     let chunk: TimeInterval = 4 * 365 * 86400
-    // A dated end is scanned to, however far off; only an undated series
-    // (no end, or a count) falls back to ten years past the later of today
-    // and the target.
-    let horizon: Date
-    if let end = event.recurrenceRules?.first?.recurrenceEnd?.endDate {
-        horizon = max(end, from).addingTimeInterval(86400)
-    } else {
-        horizon = max(from, Date()).addingTimeInterval(10 * 365 * 86400)
+    // Ten years past the later of today and the target, and further when the
+    // series has a later dated end. Never less than ten years: an end date
+    // bounds the generated occurrences, not changed ones moved past it.
+    var horizon = max(from, Date()).addingTimeInterval(10 * 365 * 86400)
+    if let end = event.recurrenceRules?.first?.recurrenceEnd?.endDate, end >= horizon {
+        horizon = end.addingTimeInterval(86400)
     }
     var windowStart = from
     while windowStart < horizon {
