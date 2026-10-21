@@ -90,7 +90,8 @@ rm -rf "$out"
 mkdir -p "$out"
 echo "== building $version ($build)"
 # A test feed or key left in the environment must never reach a published copy.
-env -u SPARKLE_FEED_URL -u SPARKLE_PUBLIC_KEY VERSION="$version" BUILD_NUMBER="$build" "$here/build.sh"
+# NO_SERVER is for quick local builds; a release always carries the servers.
+env -u SPARKLE_FEED_URL -u SPARKLE_PUBLIC_KEY -u NO_SERVER VERSION="$version" BUILD_NUMBER="$build" "$here/build.sh"
 app="$here/build/AppleMailMCP.app"
 built="$app/Contents/Info.plist"
 for key in SUFeedURL SUPublicEDKey; do
@@ -99,6 +100,11 @@ for key in SUFeedURL SUPublicEDKey; do
     exit 1
   }
 done
+server="$app/Contents/Resources/server"
+[ -x "$server/bin/node" ] && [ -f "$server/src/server.ts" ] && [ -f "$server/release.json" ] || {
+  echo "release: the built app has no bundled servers" >&2
+  exit 1
+}
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$built")" = "$build" ] || { echo "release: build number not applied" >&2; exit 1; }
 identity="$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=\(Developer ID Application:.*\)/\1/p' | head -1)"
 [ -n "$identity" ] || { echo "release: the app is not Developer ID-signed; a release needs it" >&2; exit 1; }

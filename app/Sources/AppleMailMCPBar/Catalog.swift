@@ -109,6 +109,10 @@ enum Paths {
     static let deployRoot = home.appending(path: ".local/share/applemail")
     static let current = deployRoot.appending(path: "current")
     static let releases = deployRoot.appending(path: "releases")
+    /// A link to the bundled Node, apart from `current`, so a registration naming it keeps
+    /// working whichever source `current` points at (deploy.sh releases carry no Node).
+    static let node = deployRoot.appending(path: "node")
+    static let deployLock = deployRoot.appending(path: ".deploy.lock")
     /// The servers shipped inside this app (#98); nil in a build made without them.
     static let bundledServer: URL? = Bundle.main.resourceURL
         .map { $0.appending(path: "server") }

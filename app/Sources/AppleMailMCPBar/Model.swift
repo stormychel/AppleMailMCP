@@ -68,6 +68,8 @@ final class Model {
         } catch {
             message = error.localizedDescription
         }
+        // Activation follows a deploy made since, which changes the source.
+        source = ServerSource.current(defaults: defaults)
         refresh()
         checkForUpdate()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in

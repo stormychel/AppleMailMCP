@@ -154,29 +154,54 @@ enum ServerSource: String, Sendable {
     /// pointed there for this build. A Sparkle update replaces the app in place, so the
     /// target path stays the same while its contents change: re-pointing gives the link a
     /// new date, which is how running servers on the old code are noticed.
+    ///
+    /// Only a missing link, or one at a bundled copy (this app, or where it used to live),
+    /// is re-pointed. A link at a deploy.sh release means someone deployed since, and the
+    /// source follows that rather than undoing it.
     static func activateBundled(defaults: UserDefaults = .standard) throws {
-        guard current(defaults: defaults) == .bundled, let server = Paths.bundledServer else { return }
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
-        let stamp = "\(server.path)#\(build)#\(Release.bundledSHA(in: server) ?? "")"
-        let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path)
-        guard target != server.path || defaults.string(forKey: stampKey) != stamp else { return }
-        try point(Paths.current, at: server)
-        defaults.set(stamp, forKey: stampKey)
+        guard let server = Paths.bundledServer else { return }
+        try withDeployLock {
+            // The Node link is kept in either mode: registrations may name it.
+            try point(Paths.node, at: server.appending(path: "bin/node"))
+            guard current(defaults: defaults) == .bundled else { return }
+            let target = try? FileManager.default.destinationOfSymbolicLink(atPath: Paths.current.path)
+            if let target, !target.hasSuffix("/Contents/Resources/server") {
+                defaults.set(ServerSource.checkout.rawValue, forKey: key)
+                return
+            }
+            let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+            let stamp = "\(server.path)#\(build)#\(Release.bundledSHA(in: server) ?? "")"
+            guard target != server.path || defaults.string(forKey: stampKey) != stamp else { return }
+            try point(Paths.current, at: server)
+            defaults.set(stamp, forKey: stampKey)
+        }
     }
 
     /// Switches source and points `current` to match. Checkout goes to the newest deploy.sh release.
     static func select(_ source: ServerSource, defaults: UserDefaults = .standard) throws {
         switch source {
         case .bundled:
-            guard Paths.bundledServer != nil else { throw SourceError.noBundle }
+            guard let server = Paths.bundledServer else { throw SourceError.noBundle }
+            try withDeployLock { try point(Paths.current, at: server) }
             defaults.set(source.rawValue, forKey: key)
             defaults.removeObject(forKey: stampKey)
             try activateBundled(defaults: defaults)
         case .checkout:
-            guard let release = newestRelease() else { throw SourceError.noReleases }
-            try point(Paths.current, at: release)
+            try withDeployLock {
+                guard let release = newestRelease() else { throw SourceError.noReleases }
+                try point(Paths.current, at: release)
+            }
             defaults.set(source.rawValue, forKey: key)
         }
+    }
+
+    /// deploy.sh's own lock, a directory, so a deploy and a switch here never pick or
+    /// prune releases at the same time.
+    static func withDeployLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: Paths.deployRoot, withIntermediateDirectories: true)
+        guard mkdir(Paths.deployLock.path, 0o755) == 0 else { throw SourceError.locked }
+        defer { rmdir(Paths.deployLock.path) }
+        return try body()
     }
 
     /// Replaces the link in one rename, as deploy.sh does, so a server starting meanwhile
@@ -199,7 +224,7 @@ enum ServerSource: String, Sendable {
     }
 
     enum SourceError: LocalizedError {
-        case noBundle, noReleases
+        case noBundle, noReleases, locked
         case notALink(String)
         case renameFailed(String)
 
@@ -207,6 +232,7 @@ enum ServerSource: String, Sendable {
             switch self {
             case .noBundle: "This copy of the app was built without its servers."
             case .noReleases: "There are no deploy.sh releases to switch to. Deploy from the checkout first."
+            case .locked: "A deploy is in progress. Try again when it finishes."
             case .notALink(let path): "\(path) is not a symlink, so it was left alone."
             case .renameFailed(let why): "Couldn't switch the servers: \(why)"
             }
@@ -489,10 +515,10 @@ enum Registrations {
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    /// The Node shipped with the servers, through `current`, so the path a registration
-    /// names stays valid across app updates and survives the app being moved.
+    /// The Node shipped with the app, through its own link, so the path a registration names
+    /// stays valid across app updates, app moves and switches of source.
     static func bundledNode() -> String? {
-        let node = Paths.current.appending(path: "bin/node").path
+        let node = Paths.node.path
         return FileManager.default.isExecutableFile(atPath: node) ? node : nil
     }
 
