@@ -240,16 +240,29 @@ if target.hasAttendees && (target.organizer == nil || target.organizer?.isCurren
 
 // future and series also remove every changed occurrence after the target,
 // each of which can be a meeting of its own. EventKit searches at most four
-// years at a time, so that is how far ahead this looks; the Node side has
-// already checked every changed occurrence the index knows of.
+// years per query, so this walks four-year windows from the target to the
+// series' end, or to ten years past today for one that never ends. The Node
+// side has already checked every changed occurrence the index knows of, at
+// any date; this catches ones EventKit has gained since.
 if ekSpan == .futureEvents, let from = target.startDate {
-    let ahead = store.predicateForEvents(withStart: from, end: from.addingTimeInterval(4 * 365 * 86400), calendars: [event.calendar])
-    let meeting = store.events(matching: ahead).first {
-        $0.calendarItemIdentifier == uid && $0.isDetached && $0.hasAttendees
-            && ($0.organizer == nil || $0.organizer?.isCurrentUser == true)
+    let chunk: TimeInterval = 4 * 365 * 86400
+    let tenYearsOn = Date().addingTimeInterval(10 * 365 * 86400)
+    var horizon = max(from, tenYearsOn)
+    if let end = event.recurrenceRules?.first?.recurrenceEnd?.endDate, end < horizon {
+        horizon = end.addingTimeInterval(86400)
     }
-    if let meeting {
-        fail("organiser", "A changed occurrence of \(uid) on \(describe(meeting.startDate, allDay: meeting.isAllDay)) has attendees and you organise it (or its organiser is unknown); span \(span) would delete it and send cancellations. Nothing was deleted.")
+    var windowStart = from
+    while windowStart < horizon {
+        let windowEnd = min(windowStart.addingTimeInterval(chunk), horizon)
+        let ahead = store.predicateForEvents(withStart: windowStart, end: windowEnd, calendars: [event.calendar])
+        let meeting = store.events(matching: ahead).first {
+            $0.calendarItemIdentifier == uid && $0.isDetached && $0.hasAttendees
+                && ($0.organizer == nil || $0.organizer?.isCurrentUser == true)
+        }
+        if let meeting {
+            fail("organiser", "A changed occurrence of \(uid) on \(describe(meeting.startDate, allDay: meeting.isAllDay)) has attendees and you organise it (or its organiser is unknown); span \(span) would delete it and send cancellations. Nothing was deleted.")
+        }
+        windowStart = windowEnd
     }
 }
 
