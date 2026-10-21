@@ -24,6 +24,8 @@ final class Model {
     var deployLine: String?
     var message: String?
     var overrides: [String: [String]] = [:]
+    var registrations: [Registrations.Host: [ServerKind: Registrations.State]] = [:]
+    var registering = false
 
     @ObservationIgnored private var timer: Timer?
     /// Set when a check is asked for while one runs, so the newer request is not dropped.
@@ -70,6 +72,7 @@ final class Model {
         configModified = config.modified
         configProblem = config.problem
         overrides = RegistrationOverrides.scan()
+        registrations = Registrations.scan()
     }
 
     // MARK: Servers
@@ -133,6 +136,36 @@ final class Model {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             refresh()
+        }
+    }
+
+    // MARK: Registrations
+
+    func missing(on host: Registrations.Host) -> [ServerKind] {
+        ServerKind.allCases.filter { registrations[host]?[$0] == .missing }
+    }
+
+    /// Adds every server the host lacks, pointed at the deployed copy (#94).
+    func register(on host: Registrations.Host) {
+        let kinds = missing(on: host)
+        guard !kinds.isEmpty, !registering else { return }
+        registering = true
+        Task.detached {
+            var result: String
+            do {
+                try Registrations.register(kinds, on: host)
+                let names = kinds.map(\.title).formatted(.list(type: .and))
+                result = host == .code
+                    ? "Registered \(names) with Claude Code. Sessions started from now on have \(kinds.count == 1 ? "it" : "them")."
+                    : "Added \(names) to Claude Desktop. Quit and reopen Claude Desktop to load \(kinds.count == 1 ? "it" : "them")."
+            } catch {
+                result = error.localizedDescription
+            }
+            await MainActor.run {
+                self.registering = false
+                self.message = result
+                self.refresh()
+            }
         }
     }
 

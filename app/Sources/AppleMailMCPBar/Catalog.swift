@@ -7,9 +7,9 @@
 
 import Foundation
 
-/// The four stdio servers a deploy publishes, by the script each one runs.
+/// The stdio servers a deploy publishes, by the script each one runs.
 enum ServerKind: String, CaseIterable, Identifiable, Sendable {
-    case mail, calendar, messages, reminders
+    case mail, calendar, messages, reminders, notes
 
     var id: String { rawValue }
 
@@ -19,6 +19,7 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .calendar: "Calendar"
         case .messages: "Messages"
         case .reminders: "Reminders"
+        case .notes: "Notes"
         }
     }
 
@@ -28,6 +29,7 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .calendar: "calendar"
         case .messages: "message.fill"
         case .reminders: "checklist"
+        case .notes: "note.text"
         }
     }
 
@@ -38,8 +40,12 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .calendar: "src/calendar-server.ts"
         case .messages: "src/messages-server.ts"
         case .reminders: "src/reminders-server.ts"
+        case .notes: "src/notes-server.ts"
         }
     }
+
+    /// The name each server is registered under, the one deploy.sh --register prints.
+    var registrationName: String { "apple\(rawValue)" }
 }
 
 /// How much a switch widens what a model can do, which decides how loudly the panel says so.
@@ -104,4 +110,6 @@ enum Paths {
     static let current = deployRoot.appending(path: "current")
     static let defaultRepo = home.appending(path: "Source/AppleMailMCP")
     static let deleteHelper = current.appending(path: "helpers/calendar-delete/build/applecal-delete")
+    static let claudeCode = home.appending(path: ".claude.json")
+    static let claudeDesktop = home.appending(path: "Library/Application Support/Claude/claude_desktop_config.json")
 }
