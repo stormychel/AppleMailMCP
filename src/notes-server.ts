@@ -10,6 +10,8 @@ import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { reportHealth } from "./health.ts";
+import { findNotesStore, notesContainerForHome } from "./notes/store.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { DEFAULT_BODY_CHARS, getNote, listNoteFolders, MAX_BODY_CHARS, searchNotes } from "./notes/notes.ts";
 import { openNotesSession, type NotesSession } from "./notes/session.ts";
@@ -139,6 +141,8 @@ export function createNotesServer(
 }
 
 export async function startStdioServer(): Promise<void> {
+  // Which app started this server, and whether its store opened under it (#99).
+  reportHealth("notes", () => findNotesStore().dbPath, notesContainerForHome());
   const server = createNotesServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -227,3 +227,21 @@ import Testing
         #expect(throws: ServerSource.SourceError.self) { try ServerSource.point(real, at: a) }
     }
 }
+
+@Suite struct HealthGrouping {
+    func report(_ server: String, _ host: String, _ state: String, _ at: String) -> Health.Report {
+        Health.Report(server: server, host: host, state: state, detail: nil, at: at)
+    }
+
+    @Test func newestReportPerServerWinsAndClaudeComesFirst() {
+        let grouped = Health.byHost([
+            report("mail", "iTerm", "denied", "2026-10-21T10:00:00.000Z"),
+            report("mail", "iTerm", "ok", "2026-10-21T11:00:00.000Z"),
+            report("notes", "Claude", "denied", "2026-10-21T09:00:00.000Z"),
+            report("bogus", "Claude", "ok", "2026-10-21T09:00:00.000Z"),
+        ])
+        #expect(grouped.map(\.host) == ["Claude", "iTerm"])
+        #expect(grouped[1].reports[.mail]?.state == "ok")
+        #expect(grouped[0].reports.count == 1)
+    }
+}

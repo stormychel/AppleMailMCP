@@ -26,6 +26,7 @@ final class Model {
     var overrides: [String: [String]] = [:]
     var registrations: [Registrations.Host: [ServerKind: Registrations.State]] = [:]
     var registering = false
+    var health: [Health.Report] = []
 
     @ObservationIgnored private var timer: Timer?
     /// Set when a check is asked for while one runs, so the newer request is not dropped.
@@ -86,6 +87,27 @@ final class Model {
         configProblem = config.problem
         overrides = RegistrationOverrides.scan()
         registrations = Registrations.scan()
+        health = Health.read()
+    }
+
+    // MARK: Setup
+
+    static let setupDoneKey = "setupDone"
+
+    /// A buyer's first launch opens the setup window; a developer's never does.
+    var shouldShowSetup: Bool {
+        source == .bundled && !defaults.bool(forKey: Model.setupDoneKey)
+    }
+
+    func finishSetup() {
+        defaults.set(true, forKey: Model.setupDoneKey)
+    }
+
+    /// Whether an app a person uses Claude in (not a background job like GrokBotMCP's
+    /// gateway) last read this store successfully, for the setup window's last step. Only
+    /// each app's newest report counts, so an older success never hides a refusal since.
+    func canRead(_ kind: ServerKind) -> Bool {
+        Health.byHost(health).contains { $0.host != "Background process" && $0.reports[kind]?.state == "ok" }
     }
 
     // MARK: Servers

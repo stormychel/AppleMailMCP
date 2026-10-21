@@ -10,6 +10,8 @@ import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { reportHealth } from "./health.ts";
+import { findMessagesStore, messagesRootForHome } from "./messages/store.ts";
 import { parseDateInput } from "./format.ts";
 import {
   decodeCursor,
@@ -202,6 +204,8 @@ export function createMessagesServer(
 }
 
 export async function startStdioServer(): Promise<void> {
+  // Which app started this server, and whether its store opened under it (#99).
+  reportHealth("messages", () => findMessagesStore().dbPath, messagesRootForHome());
   const server = createMessagesServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

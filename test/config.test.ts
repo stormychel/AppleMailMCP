@@ -104,6 +104,10 @@ describe("shared switch config (#80)", () => {
     const deploy = readFileSync(new URL("../scripts/deploy.sh", import.meta.url), "utf8");
     assert.match(deploy, /APPLEMAIL_CONFIG= node --test/);
     assert.match(deploy, /APPLEMAIL_CONFIG: ""/);
+    // Nor do the suite's and smoke check's servers write health reports into the real home (#99).
+    assert.match(pkg.scripts.test, /APPLEMAIL_HEALTH_DIR= /);
+    assert.match(deploy, /APPLEMAIL_HEALTH_DIR= APPLEMAIL_CONFIG= node --test/);
+    assert.match(deploy, /cd "\$staging" && APPLEMAIL_HEALTH_DIR= SERVER=/);
     // And every switch is still forced off in the smoke check's env.
     for (const name of SWITCHES.filter((name) => name !== "APPLEMAIL_LAUNCH")) {
       assert.match(deploy, new RegExp(`${name}: ""`), name);

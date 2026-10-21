@@ -33,11 +33,46 @@ struct MenuBarApp: App {
             PanelView(model: model, updater: updater)
                 .onAppear { model.refresh() }
         } label: {
-            Image(systemName: model.needsRestart ? "tray.full.fill" : "tray.full")
-                .accessibilityLabel(model.needsRestart ? "AppleMailMCP: restart needed" : "AppleMailMCP")
-                .task { model.start() }
+            MenuBarLabel(model: model)
         }
         .menuBarExtraStyle(.window)
+
+        Window("Set up AppleMailMCP", id: "setup") {
+            SetupView(model: model)
+        }
+        .windowResizability(.contentSize)
+        .openedOnlyOnRequest()
+    }
+}
+
+extension Scene {
+    /// Opened by openWindow and nothing else: not at launch, not restored at login. Older
+    /// systems have no modifier for it, and there the MenuBarExtra declared first is what
+    /// launch presents (a launch on macOS 26 shows no window, measured).
+    func openedOnlyOnRequest() -> some Scene {
+        if #available(macOS 15.0, *) {
+            return defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled)
+        }
+        return self
+    }
+}
+
+/// The menu-bar icon, which is always there: so it is what starts the model, and what
+/// opens the setup window on a buyer's first launch.
+private struct MenuBarLabel: View {
+    let model: Model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: model.needsRestart ? "tray.full.fill" : "tray.full")
+            .accessibilityLabel(model.needsRestart ? "AppleMailMCP: restart needed" : "AppleMailMCP")
+            .task {
+                model.start()
+                if model.shouldShowSetup {
+                    openWindow(id: "setup")
+                    NSApp.activate()
+                }
+            }
     }
 }
 
@@ -78,8 +113,11 @@ private func renderPreview(to url: URL) {
     let model = Model(defaults: defaults)
     model.refresh()
     model.update = .upToDate
-    let host = NSHostingView(rootView: PanelView(model: model, updater: nil)
-        .background(Color(nsColor: .windowBackgroundColor)))
+    // SETUP=1 draws the setup window instead of the panel.
+    let root: AnyView = ProcessInfo.processInfo.environment["SETUP"] == "1"
+        ? AnyView(SetupView(model: model))
+        : AnyView(PanelView(model: model, updater: nil))
+    let host = NSHostingView(rootView: root.background(Color(nsColor: .windowBackgroundColor)))
     host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     let size = host.fittingSize
     let window = NSWindow(

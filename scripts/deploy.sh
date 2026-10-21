@@ -246,7 +246,7 @@ fi
 if [ "$SKIP_TESTS" -eq 0 ]; then
   say "running tests against the staged copy"
   test_log="$ROOT/.tests-$$.log"
-  ( cd "$staging" && APPLEMAIL_CONFIG= node --test test/*.test.ts >"$test_log" 2>&1 ) || {
+  ( cd "$staging" && APPLEMAIL_HEALTH_DIR= APPLEMAIL_CONFIG= node --test test/*.test.ts >"$test_log" 2>&1 ) || {
     printf 'deploy: tests failed; not deploying %s\n' "$sha" >&2
     grep -E "^(not ok|✖|# fail)" "$test_log" | head -20 | sed 's/^/    /' >&2
     rm -f "$test_log"
@@ -263,7 +263,7 @@ fi
 # the deploy was told to enable it, which it is not.
 say "smoke-testing the MCP handshakes"
 smoke_log="$ROOT/.smoke-$$.log"
-( cd "$staging" && SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" MESSAGES_SERVER="$staging/$MESSAGES_SERVER_REL" REMINDERS_SERVER="$staging/$REMINDERS_SERVER_REL" NOTES_SERVER="$staging/$NOTES_SERVER_REL" node --input-type=module -e '
+( cd "$staging" && APPLEMAIL_HEALTH_DIR= SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" MESSAGES_SERVER="$staging/$MESSAGES_SERVER_REL" REMINDERS_SERVER="$staging/$REMINDERS_SERVER_REL" NOTES_SERVER="$staging/$NOTES_SERVER_REL" node --input-type=module -e '
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 

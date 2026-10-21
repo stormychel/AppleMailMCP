@@ -113,6 +113,7 @@ enum Paths {
     /// working whichever source `current` points at (deploy.sh releases carry no Node).
     static let node = deployRoot.appending(path: "node")
     static let deployLock = deployRoot.appending(path: ".deploy.lock")
+    static let health = deployRoot.appending(path: "health")
     /// The servers shipped inside this app (#98); nil in a build made without them.
     static let bundledServer: URL? = Bundle.main.resourceURL
         .map { $0.appending(path: "server") }
