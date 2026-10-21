@@ -161,9 +161,20 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Schema-version detection — errors on an unknown `properties.version`, refusing to guess column meanings
 - [x] Error on an unknown `V*` **directory** rather than silently taking the highest, and on a missing `properties` table or version row (Apple has bumped this before and will again). Only `V10` is known; the live-store guard still covers an unknown one
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
-- [ ] Benchmarks: index search vs. the AppleScript equivalent
+- [x] Benchmarks: index search vs. the AppleScript equivalent — `scripts/bench.ts` (#27), below
 - [ ] Full-text search, which the index doesn't cover — **not** through Spotlight (#30, decided below); a bounded `.emlx` body scan instead (#28)
 - [ ] Packaging + install docs
+
+#### Benchmark: index vs AppleScript `whose`
+
+`node scripts/bench.ts --mailbox <url> --from <s> --subject <s> [--after <date>] [--runs n]` runs one query both ways: through a fresh snapshot of the envelope index, exactly as every tool call does, and through Mail.app as `messages of <mailbox> whose sender contains … and subject contains … and deleted status is false and date received ≥ …`. Both sides count the one mailbox and exclude deleted messages, and the match counts are printed side by side so a non-comparable query shows itself. Both are read-only, and the script refuses to run unless Mail is already open — the AppleScript carries the same not-running guard as every Mail script, so it cannot relaunch Mail either. Measured on this Mac (macOS 26.6) on 2026-10-15, three runs each:
+
+| Mailbox (size) | Query | Matches (index / Mail) | Index: snapshot + query | AppleScript `whose` |
+|---|---|---|---|---|
+| Work (2,213) | sender `apple.com`, subject `App`, since 2025-01-01 | 84 / 84 | 34–47 ms | first session: 18.1 s, 19.6 s, 74.1 s; later sessions: 2.7–4.8 s |
+| Sent Messages (5,699) | sender `michel`, subject `invoice` | 6 / 6 | 40–44 ms | 0.37 s and 1.6 s medians in two sessions |
+
+The index stayed within 34–47 ms in every run here, about half of it cloning and opening the snapshot. The AppleScript side ranged from a third of a second to over a minute for comparable work; the slowest runs were the first ones of the day, though the script does not control or verify Mail's cache state. Matching differs at the edges — SQLite `LIKE` folds case for ASCII only, and the index matches a sender's address and name separately where Mail matches its combined sender string — so keep benchmark queries ASCII.
 
 ---
 
