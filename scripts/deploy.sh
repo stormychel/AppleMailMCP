@@ -148,6 +148,7 @@ case "$ACTION" in
     printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     printf '(reminder writes stay off unless APPLEREM_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     printf '(mail writes stay off unless APPLEMAIL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
+    printf '(or set any switch for every registration at once in ~/.config/applemail/config.json; see applemail switches)\n'
     exit 0
     ;;
   rollback)
@@ -243,7 +244,7 @@ fi
 if [ "$SKIP_TESTS" -eq 0 ]; then
   say "running tests against the staged copy"
   test_log="$ROOT/.tests-$$.log"
-  ( cd "$staging" && node --test test/*.test.ts >"$test_log" 2>&1 ) || {
+  ( cd "$staging" && APPLEMAIL_CONFIG= node --test test/*.test.ts >"$test_log" 2>&1 ) || {
     printf 'deploy: tests failed; not deploying %s\n' "$sha" >&2
     grep -E "^(not ok|✖|# fail)" "$test_log" | head -20 | sed 's/^/    /' >&2
     rm -f "$test_log"
@@ -270,7 +271,7 @@ async function toolsOf(script) {
     args: [script],
     // The gate is read at registration time, so an operator env that happens to
     // enable writes must not change what a release is verified to expose.
-    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLECAL_ENABLE_DELETE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "", APPLEMAIL_ENABLE_COMPOSE: "" },
+    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLECAL_ENABLE_DELETE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "", APPLEMAIL_ENABLE_COMPOSE: "", APPLEMAIL_CONFIG: "" },
   });
   const client = new Client({ name: "deploy-smoke", version: "0" });
   await client.connect(transport);

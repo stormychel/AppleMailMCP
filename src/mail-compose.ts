@@ -5,9 +5,10 @@
 //  Created by Michel Storms on 21/10/2026.
 //
 
+import { switchEnabled, type SwitchName } from "./config.ts";
 import { explainMailFailure, runMailScript, type MailRunOptions } from "./mail-bridge.ts";
 
-export const COMPOSE_ENV = "APPLEMAIL_ENABLE_COMPOSE";
+export const COMPOSE_ENV = "APPLEMAIL_ENABLE_COMPOSE" satisfies SwitchName;
 
 /**
  * Off unless explicitly set, and separate from APPLEMAIL_ENABLE_WRITE (#22).
@@ -18,8 +19,7 @@ export const COMPOSE_ENV = "APPLEMAIL_ENABLE_COMPOSE";
  * not quietly turn that on as well, so it has a switch of its own.
  */
 export function composeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[COMPOSE_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(COMPOSE_ENV, env);
 }
 
 /** Recipients across to, cc and bcc together. */

@@ -21,7 +21,7 @@
     "start": "node src/cli.ts",
     "applemail": "node src/cli.ts",
     "mcp": "node src/server.ts",
-    "test": "node --test test/*.test.ts",
+    "test": "APPLEMAIL_CONFIG= node --test test/*.test.ts",
     "applecal": "node src/calendar-cli.ts",
     "mcp:calendar": "node src/calendar-server.ts",
     "applemsg": "node src/messages-cli.ts",

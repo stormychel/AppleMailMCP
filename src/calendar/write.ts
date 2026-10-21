@@ -5,6 +5,7 @@
 //  Created by Michel Storms on 26/08/2026.
 //
 
+import { switchEnabled, type SwitchName } from "../config.ts";
 import { runOsascript } from "../osascript.ts";
 import {
   assertUnambiguousLocal,
@@ -15,7 +16,7 @@ import {
 } from "./format.ts";
 import type { NewEvent } from "./types.ts";
 
-export const WRITE_ENV = "APPLECAL_ENABLE_WRITE";
+export const WRITE_ENV = "APPLECAL_ENABLE_WRITE" satisfies SwitchName;
 
 /** Four weeks, matching the MCP schema's bound. */
 export const MAX_ALARM_MINUTES = 40_320;
@@ -27,8 +28,7 @@ export const MAX_ALARM_MINUTES = 40_320;
  * neither defaults on.
  */
 export function writeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[WRITE_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(WRITE_ENV, env);
 }
 
 export type CreateEventResult = {

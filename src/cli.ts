@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
+import { readConfig, SWITCHES, switchState } from "./config.ts";
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
 import { COMPOSE_ENV, composeDraft, composeEnabled } from "./mail-compose.ts";
@@ -48,6 +49,7 @@ const USAGE = `Usage:
                      Opens a filled-in compose window in Mail. Never sends.
   applemail list-mailboxes [options]
   applemail list-accounts [options]
+  applemail switches                       Each write switch, its value and where it came from
   applemail mcp
 
 Read-only. The live Mail envelope index is never opened by SQLite;
@@ -122,6 +124,16 @@ async function main(): Promise<void> {
         { dryRun: flags.dryRun === true },
       ),
     );
+    return;
+  }
+  // Reads no index, so it opens no session.
+  if (command === "switches") {
+    const config = readConfig();
+    printJson({
+      configFile: config.path,
+      configProblem: config.problem,
+      switches: Object.fromEntries(SWITCHES.map((name) => [name, switchState(name)])),
+    });
     return;
   }
   const session = openSession({ indexPath: flags.index });
