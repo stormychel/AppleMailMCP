@@ -753,13 +753,13 @@ The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Me
 ## Development
 
 ```sh
-npm test        # @@T@@ tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages, Reminders or Notes
+npm test        # 514 tests, synthetic fixtures only — never touches ~/Library/Mail, Calendar, Messages, Reminders or Notes
 ```
 
 Tests build a synthetic envelope index, `.emlx` tree, `Calendar.sqlitedb`, `chat.db`, a set of Reminders stores and a `NoteStore.sqlite`. The Messages fixture writes **real typedstream blobs**, byte-for-byte in the layout read off a live store, because a fixture holding plain UTF-8 would pass against a completely wrong decoder. The Notes fixture follows the same rule with **real gzipped protobuf** note bodies, and numbers its entities and columns differently from the development store so a hard-coded `ZTITLE1` or `Z_ENT = 12` would fail. The decoder additionally has a known-answer check available on any real store: the rows carrying both `text` and `attributedBody` must decode to their own `text` column. The calendar write path is exercised against a stub standing in for `osascript`, which is what proves a quoted title reaches AppleScript as an argument rather than as source. Guards are verified in both directions: reverting a guard must fail the test covering it, and the containment tests carry a positive control so they cannot pass by rejecting everything.
 
 ## Status
 
-**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). **Mail body search implemented** (#28, #30). **Notes read-only implemented** (#65), including the note-body protobuf decoder. @@T@@ tests passing.
+**Stages 0–3 implemented and merged.** The live envelope index is never opened by SQLite. **Calendar read plus gated `create_event` implemented** (#40). **Messages read-only implemented**, including the `attributedBody` typedstream decoder that makes 96% of the archive searchable at all. **Reminders read plus gated `create_reminder` implemented** (#47, #49). **Mail body search implemented** (#28, #30). **Notes read-only implemented** (#65), including the note-body protobuf decoder. 514 tests passing.
 
 Stage 4 (mail write verbs) and the remaining Stage 5 hardening are open — see the roadmap above and the repo issues.
