@@ -31,6 +31,10 @@ final class Model {
     /// Set when a check is asked for while one runs, so the newer request is not dropped.
     @ObservationIgnored private var recheckWanted = false
     @ObservationIgnored let repo: URL
+    @ObservationIgnored private let defaults: UserDefaults
+
+    /// Where the servers come from: the app's own copy, or deploy.sh releases (#98).
+    var source: ServerSource
 
     /// This app's own version, which the server release line next to it is not.
     let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -41,6 +45,8 @@ final class Model {
 
     init(repo: URL = Model.configuredRepo(), defaults: UserDefaults = .standard) {
         self.repo = repo
+        self.defaults = defaults
+        source = ServerSource.current(defaults: defaults)
         let key = "lastRunVersion"
         if let previous = defaults.string(forKey: key), previous != appVersion {
             updatedFrom = previous
@@ -57,6 +63,13 @@ final class Model {
     }
 
     func start() {
+        do {
+            try ServerSource.activateBundled(defaults: defaults)
+        } catch {
+            message = error.localizedDescription
+        }
+        // Activation follows a deploy made since, which changes the source.
+        source = ServerSource.current(defaults: defaults)
         refresh()
         checkForUpdate()
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -186,7 +199,8 @@ final class Model {
     // MARK: Updates
 
     func checkForUpdate() {
-        guard let sha = release?.sha else { return }
+        // The bundled servers update with the app, through Sparkle.
+        guard source == .checkout, let sha = release?.sha else { return }
         guard !checkingUpdate else {
             recheckWanted = true
             return
@@ -268,6 +282,27 @@ final class Model {
                 }
             }
         }
+    }
+
+    /// Offered only on a Mac with a checkout to deploy from: a buyer never sees it.
+    var canUseCheckout: Bool {
+        Paths.bundledServer != nil && FileManager.default.fileExists(atPath: repo.appending(path: "scripts/deploy.sh").path)
+    }
+
+    func setSource(_ newSource: ServerSource) {
+        do {
+            try ServerSource.select(newSource, defaults: defaults)
+            source = ServerSource.current(defaults: defaults)
+            update = nil
+            message = source == .bundled
+                ? "Claude now runs the servers bundled with this app. Restart them to switch running sessions."
+                : "Claude now runs the newest deploy.sh release. Restart them to switch running sessions."
+        } catch {
+            message = error.localizedDescription
+            source = ServerSource.current(defaults: defaults)
+        }
+        refresh()
+        checkForUpdate()
     }
 
     func showDeployLog() {

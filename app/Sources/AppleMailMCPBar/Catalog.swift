@@ -108,6 +108,15 @@ enum Paths {
     static let config = home.appending(path: ".config/applemail/config.json")
     static let deployRoot = home.appending(path: ".local/share/applemail")
     static let current = deployRoot.appending(path: "current")
+    static let releases = deployRoot.appending(path: "releases")
+    /// A link to the bundled Node, apart from `current`, so a registration naming it keeps
+    /// working whichever source `current` points at (deploy.sh releases carry no Node).
+    static let node = deployRoot.appending(path: "node")
+    static let deployLock = deployRoot.appending(path: ".deploy.lock")
+    /// The servers shipped inside this app (#98); nil in a build made without them.
+    static let bundledServer: URL? = Bundle.main.resourceURL
+        .map { $0.appending(path: "server") }
+        .flatMap { FileManager.default.fileExists(atPath: $0.appending(path: "release.json").path) ? $0 : nil }
     static let defaultRepo = home.appending(path: "Source/AppleMailMCP")
     static let deleteHelper = current.appending(path: "helpers/calendar-delete/build/applecal-delete")
     static let claudeCode = home.appending(path: ".claude.json")

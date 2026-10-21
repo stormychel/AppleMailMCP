@@ -15,6 +15,9 @@
 #  SPARKLE_FEED_URL / SPARKLE_PUBLIC_KEY override them, for a test feed; set
 #  either to "" to build with updates off.
 #
+#  The servers ship inside, under Contents/Resources/server (bundle-server.sh, #98).
+#  NO_SERVER=1 leaves them out, for a quick build of the app alone.
+#
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -40,6 +43,9 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Frameworks"
 cp "$bin/AppleMailMCPBar" "$bundle/Contents/MacOS/"
 cp "$here/Info.plist" "$bundle/Contents/Info.plist"
 ditto "$framework" "$bundle/Contents/Frameworks/Sparkle.framework"
+if [ "${NO_SERVER:-0}" != "1" ]; then
+  "$here/bundle-server.sh" "$bundle/Contents/Resources/server"
+fi
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$bundle/Contents/MacOS/AppleMailMCPBar" 2>/dev/null || true
 
 plist="$bundle/Contents/Info.plist"
@@ -64,6 +70,22 @@ echo "signing with: $identity"
 sign() { codesign --force --timestamp=none --sign "$identity" "$@"; }
 if [ "$identity" != "-" ]; then
   sign() { codesign --force --timestamp --options runtime --sign "$identity" "$@"; }
+fi
+# The bundled Mach-Os each keep a fixed identifier, which is what a privacy grant
+# attaches to, so a grant survives updates. Node's V8 needs JIT under the hardened
+# runtime; the helper needs the Calendars entitlement for EventKit to ask at all.
+server="$bundle/Contents/Resources/server"
+if [ -d "$server" ]; then
+  sign --identifier com.stormychel.applemailmcp.node --entitlements "$here/node.entitlements" "$server/bin/node"
+  helper="$server/helpers/calendar-delete/build/applecal-delete"
+  [ -e "$helper" ] && sign --identifier com.stormychel.applemailmcp.calendar-delete \
+    --entitlements "$here/calendar-delete.entitlements" "$helper"
+  # Anything else that is a Mach-O (a dependency's prebuilt binary, say) is signed too,
+  # or notarisation refuses the app.
+  while IFS= read -r file; do
+    [ "$file" = "$server/bin/node" ] || [ "$file" = "${helper:-}" ] && continue
+    file -b "$file" | grep -q 'Mach-O' && sign "$file"
+  done < <(find "$server" -type f -perm +111)
 fi
 sparkle="$bundle/Contents/Frameworks/Sparkle.framework"
 for helper in \
