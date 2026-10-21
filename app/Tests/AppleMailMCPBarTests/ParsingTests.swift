@@ -258,7 +258,8 @@ import Testing
         // The activation limit applies when activating, never to a re-check of a Mac already counted.
         #expect(License.verdict(from: json(#"{"success": true, "uses": 4, "purchase": {}}"#), activating: true) != .valid(uses: 4))
         #expect(License.verdict(from: json(#"{"success": true, "uses": 4, "purchase": {}}"#), activating: false) == .valid(uses: 4))
-        #expect(License.verdict(from: json("<html>"), activating: true) != .valid(uses: 0))
+        #expect(License.verdict(from: json("<html>"), activating: true) == nil)
+        #expect(License.verdict(from: json(#"{"error": "rate limited"}"#), activating: true) == nil)
     }
 
     @Test func statusFollowsTheLastGoodCheckAndItsGrace() {
@@ -280,5 +281,14 @@ import Testing
             return (Data(), HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!)
         }
         await #expect(throws: URLError.self) { try await License.verify(key: "A+B", activating: false, fetch: outage) }
+        let limited: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            (Data(#"{"success": false, "message": "slow down"}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!)
+        }
+        await #expect(throws: URLError.self) { try await License.verify(key: "K", activating: false, fetch: limited) }
+        let unknown: (URLRequest) async throws -> (Data, URLResponse) = { request in
+            (Data(#"{"success": false, "message": "That license does not exist for the provided product."}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+        #expect(try await License.verify(key: "K", activating: true, fetch: unknown) == .rejected("That license does not exist for the provided product."))
+        #expect(License.fingerprint(" K ") == License.fingerprint("K"))
     }
 }

@@ -5,6 +5,7 @@
 //  Created by Michel Storms on 21/10/2026.
 //
 
+import CryptoKit
 import Foundation
 import Security
 
@@ -58,11 +59,14 @@ enum License {
         case rejected(String)
     }
 
-    static func verdict(from data: Data, activating: Bool) -> Verdict {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return .rejected("Gumroad's answer could not be read.")
-        }
-        guard root["success"] as? Bool == true else {
+    /// Nil for anything that is not a recognisable Gumroad answer, which the caller must
+    /// treat as a failed check, never as a rejection: a proxy page or a truncated body is
+    /// no reason to revoke someone's license.
+    static func verdict(from data: Data, activating: Bool) -> Verdict? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let success = root["success"] as? Bool
+        else { return nil }
+        guard success else {
             return .rejected((root["message"] as? String) ?? "Gumroad doesn't know that key.")
         }
         let purchase = root["purchase"] as? [String: Any] ?? [:]
@@ -112,12 +116,19 @@ enum License {
         // URLComponents leaves "+" alone, which a form body reads as a space.
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         let (data, response) = try await fetch(request)
-        // Gumroad answers an unknown key with 404 and a JSON body; anything 5xx is an outage,
-        // which must not be read as a rejection.
-        if let http = response as? HTTPURLResponse, http.statusCode >= 500 {
-            throw URLError(.badServerResponse)
-        }
-        return verdict(from: data, activating: activating)
+        // Gumroad answers with 200, or 404 and a JSON body for an unknown key. Anything else
+        // (rate limiting, an outage, a captive portal) is a failed check, not an answer.
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 || http.statusCode == 404,
+              let verdict = verdict(from: data, activating: activating)
+        else { throw URLError(.badServerResponse) }
+        return verdict
+    }
+
+    /// A key's fingerprint, kept in defaults to recognise a key already counted on this Mac
+    /// without storing the key itself outside the keychain.
+    static func fingerprint(_ key: String) -> String {
+        SHA256.hash(data: Data(key.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -139,17 +150,21 @@ enum LicenseKeychain {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Updated in place, and added only when there is none, so a failure never leaves this
+    /// Mac without the key it had.
     static func write(_ key: String) throws {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(base as CFDictionary)
-        var item = base
-        item[kSecValueData as String] = Data(key.utf8)
-        item[kSecAttrLabel as String] = "AppleMailMCP license"
-        let status = SecItemAdd(item as CFDictionary, nil)
+        var status = SecItemUpdate(base as CFDictionary, [kSecValueData as String: Data(key.utf8)] as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = base
+            item[kSecValueData as String] = Data(key.utf8)
+            item[kSecAttrLabel as String] = "AppleMailMCP license"
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Couldn't save the key in the keychain (\(status))."])
         }

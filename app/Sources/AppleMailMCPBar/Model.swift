@@ -101,6 +101,10 @@ final class Model {
 
     private static let verifiedKey = "licenseVerifiedAt"
     private static let revokedKey = "licenseRevoked"
+    /// The fingerprint of the last key an activation was sent for. Gumroad may count a use
+    /// even when the answer never arrives, so activating that key again on this Mac is a
+    /// re-check that counts nothing, and a timeout or keychain failure never costs a seat.
+    private static let countedKey = "licenseCountedFingerprint"
 
     func refreshLicense() {
         let verified = defaults.object(forKey: Model.verifiedKey) as? Date
@@ -115,15 +119,20 @@ final class Model {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, !activating else { return }
         activating = true
+        let fingerprint = License.fingerprint(key)
+        let alreadyCounted = defaults.string(forKey: Model.countedKey) == fingerprint
+        if !alreadyCounted { defaults.set(fingerprint, forKey: Model.countedKey) }
         Task {
             do {
-                switch try await License.verify(key: key, activating: true) {
+                switch try await License.verify(key: key, activating: !alreadyCounted) {
                 case .valid:
                     try LicenseKeychain.write(key)
                     defaults.set(Date(), forKey: Model.verifiedKey)
                     defaults.removeObject(forKey: Model.revokedKey)
                     message = "Activated. Thank you!"
                 case .rejected(let reason):
+                    // A definite no counted nothing worth keeping: a corrected key starts afresh.
+                    defaults.removeObject(forKey: Model.countedKey)
                     message = reason
                 }
             } catch {
@@ -145,7 +154,9 @@ final class Model {
         recheckingLicense = true
         lastLicenseAttempt = Date()
         Task {
-            if let verdict = try? await License.verify(key: key, activating: false) {
+            // Applied only to the key it checked: an activation of another key meanwhile wins.
+            if let verdict = try? await License.verify(key: key, activating: false),
+               !activating, LicenseKeychain.read() == key {
                 switch verdict {
                 case .valid:
                     defaults.set(Date(), forKey: Model.verifiedKey)
