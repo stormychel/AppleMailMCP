@@ -367,6 +367,38 @@ describe("afterId polling cursor (#31)", () => {
     assert.match(result.cursorWarning ?? "", /past the newest message in the index \(12\).*rebuilt/);
   });
 
+  it("does not mistake purged newest rows, or an emptied index, for a rebuild", () => {
+    // Its own fixture, as rows are hard-deleted: max(ROWID) falls to 10 but
+    // ids 11 and 12 were handed out, so a cursor of 12 is still good.
+    const purged = createFixtureIndex();
+    try {
+      const db = new DatabaseSync(purged.indexPath);
+      db.exec(`DELETE FROM messages WHERE ROWID IN (11, 12)`);
+      db.close();
+      const purgedIndex = openIndex(purged.indexPath);
+      try {
+        assert.equal(search(purgedIndex, { afterId: 12 }).cursorWarning, undefined);
+        assert.match(search(purgedIndex, { afterId: 13 }).cursorWarning ?? "", /index \(12\)/);
+      } finally {
+        purgedIndex.close();
+      }
+      const emptied = new DatabaseSync(purged.indexPath);
+      emptied.exec(`DELETE FROM messages`);
+      emptied.close();
+      const emptiedIndex = openIndex(purged.indexPath);
+      try {
+        const result = search(emptiedIndex, { afterId: 12 });
+        assert.equal(result.count, 0);
+        assert.equal(result.nextAfterId, 12);
+        assert.equal(result.cursorWarning, undefined);
+      } finally {
+        emptiedIndex.close();
+      }
+    } finally {
+      rmSync(purged.dir, { recursive: true, force: true });
+    }
+  });
+
   it("combines with the other filters", () => {
     assert.deepEqual(ids(search(index, { afterId: 0, sender: "friend@" })), [11]);
     assert.deepEqual(ids(search(index, { afterId: 0, includeDeleted: true })), [10, 11, 12]);

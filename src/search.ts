@@ -75,7 +75,7 @@ function cursorFields(
   messages: SearchRow[],
 ): Pick<SearchResult, "nextAfterId" | "cursorWarning"> {
   const nextAfterId = messages.reduce((highest, message) => Math.max(highest, message.id), afterId);
-  const newest = index.get<{ id: number | null }>(`SELECT max(ROWID) AS id FROM messages`)?.id ?? 0;
+  const newest = highestIdIssued(index);
   if (afterId > newest) {
     return {
       nextAfterId,
@@ -85,6 +85,24 @@ function cursorFields(
     };
   }
   return { nextAfterId };
+}
+
+/**
+ * The highest id the messages table has ever handed out. Not max(ROWID): when
+ * Mail purges the newest rows that falls below a cursor that is still valid,
+ * and the caller would be told to start over and replay mail it has seen.
+ * AUTOINCREMENT keeps its high-water mark in sqlite_sequence, which only a
+ * rebuild resets; max(ROWID) is the fallback for an index without it.
+ */
+function highestIdIssued(index: ReadOnlyIndex): number {
+  const hasSequence = index.get<{ n: number }>(
+    `SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`,
+  );
+  const issued = hasSequence?.n
+    ? index.get<{ seq: number | null }>(`SELECT seq FROM sqlite_sequence WHERE name = 'messages'`)?.seq ?? null
+    : null;
+  const present = index.get<{ id: number | null }>(`SELECT max(ROWID) AS id FROM messages`)?.id ?? 0;
+  return Math.max(issued ?? 0, present);
 }
 
 /**
