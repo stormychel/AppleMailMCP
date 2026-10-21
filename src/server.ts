@@ -15,7 +15,18 @@ import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
 import { COMPOSE_ENV, composeDraft, composeEnabled, MAX_BODY_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS } from "./mail-compose.ts";
-import { MAX_TRASH_IDS, moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import {
+  FLAG_COLORS,
+  MAX_TRASH_IDS,
+  moveMessage,
+  setFlag,
+  setFlagColor,
+  setJunk,
+  setRead,
+  trashMessages,
+  WRITE_ENV,
+  writeEnabled,
+} from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
@@ -30,7 +41,7 @@ const READ_ONLY = {
 
 const WRITES = {
   readOnlyHint: false,
-  // Flag and read status are toggles, undone by the opposite call.
+  // Flag, flag colour, read and junk status are toggles, undone by the opposite call.
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
@@ -201,22 +212,34 @@ export function createMailServer(
           "Flags or unflags one message through Mail.app. Before changing anything it confirms Mail's copy " +
           "has the Message-ID the index recorded, and refuses on a mismatch. Returns the flag as Mail now " +
           "reports it. Undo with the opposite value. dryRun resolves the target from the index only; it does not " +
-          "contact Mail.app, so it cannot catch a Message-ID mismatch.",
+          "contact Mail.app, so it cannot catch a Message-ID mismatch. With color, the flag is set to that colour " +
+          "and the result names the colour it had before, which is how to undo it.",
         inputSchema: {
           id: z.number().int().positive().describe("messages.ROWID from search_mail"),
           flagged: z.boolean().describe("true to flag, false to unflag"),
+          color: z
+            .enum(FLAG_COLORS)
+            .optional()
+            .describe("Flag colour; only with flagged: true. Without it, flagging keeps Mail's default colour"),
           dryRun: z.boolean().optional().describe("Resolve the target from the index without contacting Mail.app"),
         },
         annotations: WRITES,
       },
       async (args) =>
-        withSession((session) =>
-          setFlag(session.index, args.id, args.flagged, {
+        withSession((session) => {
+          const writeOptions = {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
-          }),
-        ),
+          };
+          if (args.color === undefined) {
+            return setFlag(session.index, args.id, args.flagged, writeOptions);
+          }
+          if (!args.flagged) {
+            throw new Error("color only applies when flagging; pass flagged: true, or leave color out to unflag.");
+          }
+          return setFlagColor(session.index, args.id, args.color, writeOptions);
+        }),
     );
 
     server.registerTool(
@@ -237,6 +260,32 @@ export function createMailServer(
       async (args) =>
         withSession((session) =>
           setRead(session.index, args.id, args.read, {
+            dryRun: args.dryRun === true,
+            osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
+          }),
+        ),
+    );
+
+    server.registerTool(
+      "mark_junk",
+      {
+        title: "Mark Junk",
+        description:
+          "Marks one message junk or not junk through Mail.app, with the same Message-ID check as flag_message. " +
+          "This sets Mail's junk status, which trains its junk filter; it is not asked to move the message — use " +
+          "move_to_mailbox for that. If Mail moves it anyway, junk comes back null and the note says to search for " +
+          "it. Undo with the opposite value. dryRun resolves the target from the index only.",
+        inputSchema: {
+          id: z.number().int().positive().describe("messages.ROWID from search_mail"),
+          junk: z.boolean().describe("true to mark junk, false to mark not junk"),
+          dryRun: z.boolean().optional().describe("Resolve the target from the index without contacting Mail.app"),
+        },
+        annotations: WRITES,
+      },
+      async (args) =>
+        withSession((session) =>
+          setJunk(session.index, args.id, args.junk, {
             dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,

@@ -92,10 +92,11 @@ function stripAngles(header: string | null): string {
   return (header ?? "").trim().replace(/^<(.*)>$/, "$1").trim();
 }
 
-/** The two statuses Mail itself toggles, and how each is spoken about. */
+/** The statuses Mail itself toggles, and how each is spoken about. */
 const STATUSES = {
   flagged: { on: "flagged", off: "unflagged", doneOn: "Flagged", doneOff: "Unflagged" },
   read: { on: "read", off: "unread", doneOn: "Marked read", doneOff: "Marked unread" },
+  junk: { on: "junk", off: "not junk", doneOn: "Marked junk", doneOff: "Marked not junk" },
 } as const;
 
 export type MailStatus = keyof typeof STATUSES;
@@ -116,19 +117,39 @@ export type FlagResult = StatusResultBase & { flagged: boolean };
 export type ReadResult = StatusResultBase & { read: boolean };
 
 /**
+ * `junk` is the junk status as Mail.app reports it after the change; the
+ * requested value on a dry run; null when Mail could not be asked afterwards.
+ */
+export type JunkResult = StatusResultBase & { junk: boolean | null };
+
+/**
  * Flags or unflags one message through Mail.app. The smallest write there is:
  * it changes a status Mail itself toggles, creates nothing, and is undone by
  * the opposite call.
  */
 export function setFlag(index: ReadOnlyIndex, id: number, flagged: boolean, options: WriteOptions = {}): FlagResult {
   const { value, ...rest } = setStatus(index, id, "flagged", flagged, options);
-  return { ...rest, flagged: value };
+  // Never null: only junk may come back unknown.
+  return { ...rest, flagged: value === true };
 }
 
 /** Marks one message read or unread through Mail.app, on the same terms as setFlag. */
 export function setRead(index: ReadOnlyIndex, id: number, read: boolean, options: WriteOptions = {}): ReadResult {
   const { value, ...rest } = setStatus(index, id, "read", read, options);
-  return { ...rest, read: value };
+  return { ...rest, read: value === true };
+}
+
+/**
+ * Marks one message junk or not junk through Mail.app, on the same terms as
+ * setFlag (#64). It sets Mail's `junk mail status`, which is what trains the
+ * junk filter; Mail's dictionary does not say it moves the message, and this
+ * does not ask it to — moving to Junk is move_to_mailbox. Should Mail move it
+ * anyway, the message can no longer be read back where it was, and the result
+ * says the status is unknown rather than guessing.
+ */
+export function setJunk(index: ReadOnlyIndex, id: number, junk: boolean, options: WriteOptions = {}): JunkResult {
+  const { value, ...rest } = setStatus(index, id, "junk", junk, options);
+  return { ...rest, junk: value };
 }
 
 /**
@@ -142,7 +163,7 @@ function setStatus(
   status: MailStatus,
   wanted: boolean,
   options: WriteOptions,
-): StatusResultBase & { value: boolean } {
+): StatusResultBase & { value: boolean | null } {
   const target = resolveWriteTarget(index, id);
   const args = [...refArgs(target.ref), target.messageIdHeader, wanted ? "1" : "0", status];
   const words = STATUSES[status];
@@ -159,14 +180,27 @@ function setStatus(
   const out = runMailScript(SET_STATUS_SCRIPT, args, { ...options, explain: explainWriteFailure });
   const fields = (out ?? "").split("\u001f");
   const [before, after] = fields;
+  // Only junk may come back unknown afterwards: see SET_STATUS_SCRIPT.
+  const unknownAfter = status === "junk" && after === "unknown";
   // Mail answered, but not in the shape this script returns. Reading defaults
   // out of it would report a status that was never observed, so it is an
   // error — and one that says the change may already have happened.
-  if (fields.length !== 2 || !isBooleanText(before) || !isBooleanText(after)) {
+  if (fields.length !== 2 || !isBooleanText(before) || !(isBooleanText(after) || unknownAfter)) {
     throw new Error(
       `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so message ${id}'s ${status} status is unknown. ` +
         "It may have changed; check the message in Mail before retrying.",
     );
+  }
+  if (unknownAfter) {
+    return {
+      id,
+      dryRun: false,
+      value: null,
+      changed: null,
+      note:
+        `Asked Mail.app to mark it ${wanted ? words.on : words.off}, but could not read the message back where it was ` +
+        "afterwards, so whether it changed is unknown. Mail may have moved it; search for it before retrying.",
+    };
   }
   const now = after === "true";
   const word = now ? words.on : words.off;
@@ -190,6 +224,12 @@ function explainWriteFailure(message: string): string | null {
       "Search for it before retrying; its id changes if it did move."
     );
   }
+  if (/Junk outcome unknown/i.test(message)) {
+    return (
+      `${message}. Mail.app raised an error while changing the junk status, so it may or may not have changed. ` +
+      "Check the message in Mail before retrying."
+    );
+  }
   if (/Message-ID mismatch/i.test(message)) {
     return (
       `${message}. Mail.app has a different message under this id than the index does — ` +
@@ -201,9 +241,14 @@ function explainWriteFailure(message: string): string | null {
 
 /**
  * argv: accountId, mailbox, id (the locate triple), expected Message-ID,
- * "1"/"0", and which status: "flagged" or "read". The header check comes
- * before the write in the same script, so no other process can swap the
+ * "1"/"0", and which status: "flagged", "read" or "junk". The header check
+ * comes before the write in the same script, so no other process can swap the
  * message in between.
+ *
+ * Junk is fenced like a move: if Mail did file a junk message elsewhere, the
+ * reference to it would stop resolving, so an error from the write is
+ * labelled as an unknown outcome and an unreadable status afterwards comes
+ * back as "unknown" rather than as a plain failure.
  */
 const SET_STATUS_SCRIPT = `
 on run argv
@@ -211,7 +256,7 @@ on run argv
   set expectedHeader to item 4 of argv
   set wanted to (item 5 of argv is "1")
   set whichStatus to item 6 of argv
-  if whichStatus is not "flagged" and whichStatus is not "read" then error "Unknown status " & whichStatus
+  if whichStatus is not "flagged" and whichStatus is not "read" and whichStatus is not "junk" then error "Unknown status " & whichStatus
   my requireMail()
   tell application "Mail"
     set actualHeader to message id of theMessage
@@ -227,10 +272,24 @@ on run argv
       set wasSet to flagged status of theMessage
       if wasSet is not wanted then set flagged status of theMessage to wanted
       set nowSet to flagged status of theMessage
-    else
+    else if whichStatus is "read" then
       set wasSet to read status of theMessage
       if wasSet is not wanted then set read status of theMessage to wanted
       set nowSet to read status of theMessage
+    else
+      set wasSet to junk mail status of theMessage
+      if wasSet is not wanted then
+        try
+          set junk mail status of theMessage to wanted
+        on error junkError
+          error "Junk outcome unknown: " & junkError
+        end try
+      end if
+      try
+        set nowSet to junk mail status of theMessage
+      on error
+        set nowSet to "unknown"
+      end try
     end if
   end tell
   set AppleScript's text item delimiters to (character id 31)
@@ -239,6 +298,106 @@ end run
 ${LOCATE_MESSAGE_HANDLER}`;
 
 export { SET_STATUS_SCRIPT };
+
+/**
+ * Mail's flag colours in `flag index` order: 0 is red through 6 grey, and -1
+ * is no flag. Checked against Mail's dictionary on macOS 26.6 ("The flag on
+ * the message, or -1 if the message is not flagged") and a flagged message
+ * reading back 2 for yellow on 2026-10-21.
+ */
+export const FLAG_COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "gray"] as const;
+
+export type FlagColor = (typeof FLAG_COLORS)[number];
+
+/** `color` is the flag as Mail.app reports it after the change, null when unflagged; the requested value on a dry run. */
+export type FlagColorResult = StatusResultBase & { flagged: boolean; color: FlagColor | null };
+
+/**
+ * Flags one message with a given colour through Mail.app (#64), or clears the
+ * flag with null. The same terms as setFlag: Message-ID check first, then the
+ * colour Mail holds afterwards is what is reported. Undo by setting the
+ * previous colour, which the note names.
+ */
+export function setFlagColor(
+  index: ReadOnlyIndex,
+  id: number,
+  color: FlagColor | null,
+  options: WriteOptions = {},
+): FlagColorResult {
+  const wanted = color === null ? -1 : FLAG_COLORS.indexOf(color);
+  if (color !== null && wanted < 0) {
+    throw new Error(`Unknown flag colour ${JSON.stringify(color)}. Use one of ${FLAG_COLORS.join(", ")}.`);
+  }
+  const target = resolveWriteTarget(index, id);
+  const args = [...refArgs(target.ref), target.messageIdHeader, String(wanted)];
+  if (options.dryRun) {
+    return {
+      id,
+      dryRun: true,
+      flagged: color !== null,
+      color,
+      changed: null,
+      note: "Dry run — nothing was changed, and Mail.app was not contacted: the Message-ID is only checked on a real run.",
+      arguments: args,
+    };
+  }
+  const out = runMailScript(SET_FLAG_COLOR_SCRIPT, args, { ...options, explain: explainWriteFailure });
+  const fields = (out ?? "").split("\u001f");
+  const [before, after] = fields.map(flagIndexColor);
+  if (fields.length !== 2 || before === undefined || after === undefined) {
+    throw new Error(
+      `Mail.app returned an unexpected answer (${JSON.stringify(out)}), so message ${id}'s flag is unknown. ` +
+        "It may have changed; check the message in Mail before retrying.",
+    );
+  }
+  const name = (c: FlagColor | null) => (c === null ? "unflagged" : `flagged ${c}`);
+  return {
+    id,
+    dryRun: false,
+    flagged: after !== null,
+    color: after,
+    changed: before !== after,
+    note: before === after ? `Already ${name(after)}; nothing changed.` : `Was ${name(before)}; now ${name(after)} in Mail.app.`,
+  };
+}
+
+/** A `flag index` as Mail returns it, as a colour; null for -1; undefined for anything else. */
+function flagIndexColor(text: string): FlagColor | null | undefined {
+  if (!/^-?\d+$/.test(text)) return undefined;
+  const n = Number(text);
+  if (n === -1) return null;
+  return FLAG_COLORS[n];
+}
+
+/**
+ * argv: the locate triple, expected Message-ID, wanted `flag index` (-1 to
+ * clear). Returns the flag index before and after, as integers.
+ */
+const SET_FLAG_COLOR_SCRIPT = `
+on run argv
+  set theMessage to locateMessage(item 1 of argv, item 2 of argv, (item 3 of argv) as integer)
+  set expectedHeader to item 4 of argv
+  set wanted to (item 5 of argv) as integer
+  if wanted < -1 or wanted > 6 then error "Unknown flag index " & wanted
+  my requireMail()
+  tell application "Mail"
+    set actualHeader to message id of theMessage
+  end tell
+  considering case
+    if actualHeader is not expectedHeader then error "Message-ID mismatch for id " & (item 3 of argv)
+  end considering
+  my requireMail()
+  tell application "Mail"
+    set wasIndex to flag index of theMessage
+    if wasIndex is not wanted then set flag index of theMessage to wanted
+    set nowIndex to flag index of theMessage
+  end tell
+  set AppleScript's text item delimiters to (character id 31)
+  return {wasIndex as text, nowIndex as text} as text
+end run
+${LOCATE_MESSAGE_HANDLER}`;
+
+export { SET_FLAG_COLOR_SCRIPT };
 
 export type MoveResult = {
   id: number;

@@ -19,7 +19,11 @@ import {
   MOVE_SCRIPT,
   moveMessage,
   resolveWriteTarget,
+  SET_FLAG_COLOR_SCRIPT,
+  SET_STATUS_SCRIPT,
   setFlag,
+  setFlagColor,
+  setJunk,
   setRead,
   TRASH_MAILBOXES_SCRIPT,
   trashMessages,
@@ -163,7 +167,7 @@ describe("flag and unflag on the CLI", () => {
     });
 
   it("refuses without the switch, and says how to enable it", () => {
-    for (const command of ["flag", "unflag", "mark-read", "mark-unread", "move"]) {
+    for (const command of ["flag", "unflag", "mark-read", "mark-unread", "mark-junk", "mark-not-junk", "move"]) {
       const ran = cli(command, "--id", "10", "--dest", "imap://AAA-111/Sent%20Messages");
       assert.equal(ran.status, 1);
       assert.match(ran.stderr, /writing is disabled\. Set APPLEMAIL_ENABLE_WRITE=1/);
@@ -182,6 +186,26 @@ describe("flag and unflag on the CLI", () => {
     const ran = cli("move", "--id", "10", "--dry-run");
     assert.equal(ran.status, 1);
     assert.match(ran.stderr, /--dest is required for move/);
+  });
+
+  it("takes a flag colour for flag only, and only a known one (#64)", () => {
+    const ran = cli("flag", "--id", "10", "--color", "green", "--dry-run");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(JSON.parse(ran.stdout).arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "3"]);
+    const unknown = cli("flag", "--id", "10", "--color", "pink", "--dry-run");
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /--color must be one of red, orange/);
+    for (const command of ["unflag", "move", "trash", "search"]) {
+      const elsewhere = cli(command, "--id", "10", "--color", "red", "--dry-run");
+      assert.equal(elsewhere.status, 1, command);
+      assert.match(elsewhere.stderr, /--color only applies to flag/, command);
+    }
+  });
+
+  it("marks junk on a dry run without the switch", () => {
+    const ran = cli("mark-junk", "--id", "10", "--dry-run");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(JSON.parse(ran.stdout).arguments, ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "junk"]);
   });
 
   it("requires an id", () => {
@@ -265,6 +289,134 @@ describe("setFlag, through a stub osascript", () => {
       };
       assert.notEqual(result.isError, true);
       assert.equal(JSON.parse(result.content[0].text).flagged, true);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("flag colours (#64)", () => {
+  it("sends the colour as Mail's flag index and reports what it was and is", () => {
+    const s = stub("colour", { stdout: "-1\u001f2" });
+    const result = withIndex((index) => setFlagColor(index, 10, "yellow", { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "2"]);
+    assert.deepEqual(result, {
+      id: 10,
+      dryRun: false,
+      flagged: true,
+      color: "yellow",
+      changed: true,
+      note: "Was unflagged; now flagged yellow in Mail.app.",
+    });
+  });
+
+  it("names the colour it replaced, which is how to undo it", () => {
+    const s = stub("colour-swap", { stdout: "0\u001f4" });
+    const result = withIndex((index) => setFlagColor(index, 10, "blue", { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.note, "Was flagged red; now flagged blue in Mail.app.");
+  });
+
+  it("clears the flag with null, as index -1", () => {
+    const s = stub("colour-clear", { stdout: "6\u001f-1" });
+    const result = withIndex((index) => setFlagColor(index, 10, null, { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(s.args()[4], "-1");
+    assert.equal(result.flagged, false);
+    assert.equal(result.color, null);
+  });
+
+  it("refuses an unknown colour before contacting Mail", () => {
+    assert.throws(
+      () => withIndex((index) => setFlagColor(index, 10, "pink" as never, { osascriptPath: "/nonexistent" })),
+      /Unknown flag colour "pink"/,
+    );
+  });
+
+  for (const stdout of ["", "2", "2\u001f7", "2\u001fyellow", "-2\u001f1", "1\u001f2\u001f3"]) {
+    it(`fails on ${JSON.stringify(stdout)} instead of reporting a colour it never saw`, () => {
+      const s = stub(`colour-odd-${stdout.length}-${stdout.replace(/\W/g, "")}`, { stdout });
+      assert.throws(
+        () => withIndex((index) => setFlagColor(index, 10, "red", { osascriptPath: s.path, isMailRunning: () => true })),
+        /unexpected answer.*flag is unknown/,
+      );
+    });
+  }
+
+  it("checks the Message-ID before the write, in the same script", () => {
+    const check = SET_FLAG_COLOR_SCRIPT.indexOf("Message-ID mismatch");
+    const write = SET_FLAG_COLOR_SCRIPT.indexOf("set flag index of theMessage");
+    assert.ok(check > 0 && write > check);
+    const tells = SET_FLAG_COLOR_SCRIPT.match(/tell application "Mail"/g) ?? [];
+    const guarded = SET_FLAG_COLOR_SCRIPT.match(/my requireMail\(\)\n\s+tell application "Mail"/g) ?? [];
+    assert.equal(guarded.length, tells.length);
+  });
+
+  it("flags with a colour through flag_message, and refuses a colour when unflagging", async () => {
+    const s = stub("colour-mcp", { stdout: "-1\u001f3" });
+    const server = createMailServer(open, { enableWrite: true, osascriptPath: s.path, isMailRunning: () => true });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mailwrite-tests", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      type Reply = { isError?: boolean; content: { text: string }[] };
+      const ok = (await client.callTool({ name: "flag_message", arguments: { id: 10, flagged: true, color: "green" } })) as Reply;
+      assert.notEqual(ok.isError, true);
+      assert.equal(JSON.parse(ok.content[0].text).color, "green");
+      const bad = (await client.callTool({ name: "flag_message", arguments: { id: 10, flagged: false, color: "green" } })) as Reply;
+      assert.equal(bad.isError, true);
+      assert.match(bad.content[0].text, /color only applies when flagging/);
+    } finally {
+      await client.close();
+    }
+  });
+});
+
+describe("junk status (#64)", () => {
+  it("marks junk through the same checked script as flags", () => {
+    const s = stub("junk", { stdout: "false\u001ftrue" });
+    const result = withIndex((index) => setJunk(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.deepEqual(s.args(), ["AAA-111", "INBOX", "10", "alerts-10@apple.com", "1", "junk"]);
+    assert.deepEqual(result, { id: 10, dryRun: false, junk: true, changed: true, note: "Marked junk in Mail.app." });
+  });
+
+  it("reports an unreadable status afterwards as unknown, not as a failure or a success", () => {
+    const s = stub("junk-unknown", { stdout: "false\u001funknown" });
+    const result = withIndex((index) => setJunk(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.junk, null);
+    assert.equal(result.changed, null);
+    assert.match(result.note, /whether it changed is unknown.*search for it before retrying/);
+  });
+
+  it("accepts unknown only for junk", () => {
+    const s = stub("flag-unknown", { stdout: "false\u001funknown" });
+    assert.throws(
+      () => withIndex((index) => setFlag(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true })),
+      /unexpected answer/,
+    );
+  });
+
+  it("says a junk write that errored may have happened", () => {
+    const s = stub("junk-error", { stderr: "execution error: Junk outcome unknown: AppleEvent timed out. (-2700)", status: 1 });
+    assert.throws(
+      () => withIndex((index) => setJunk(index, 10, true, { osascriptPath: s.path, isMailRunning: () => true })),
+      /may or may not have changed\. Check the message in Mail before retrying/,
+    );
+  });
+
+  it("fences the junk write and its read-back inside the script", () => {
+    assert.match(SET_STATUS_SCRIPT, /on error junkError\s+error "Junk outcome unknown: "/);
+    assert.match(SET_STATUS_SCRIPT, /set nowSet to junk mail status of theMessage\s+on error\s+set nowSet to "unknown"/);
+  });
+
+  it("is a gated tool, annotated as a reversible write", async () => {
+    const server = createMailServer(open, { enableWrite: true });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "mailwrite-tests", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      const tool = (await client.listTools()).tools.find((t) => t.name === "mark_junk");
+      assert.ok(tool);
+      assert.equal(tool.annotations?.readOnlyHint, false);
+      assert.equal(tool.annotations?.destructiveHint, false);
     } finally {
       await client.close();
     }

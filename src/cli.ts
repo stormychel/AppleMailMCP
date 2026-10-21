@@ -9,7 +9,18 @@
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
 import { COMPOSE_ENV, composeDraft, composeEnabled } from "./mail-compose.ts";
-import { moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import {
+  FLAG_COLORS,
+  moveMessage,
+  setFlag,
+  setFlagColor,
+  setJunk,
+  setRead,
+  trashMessages,
+  WRITE_ENV,
+  writeEnabled,
+  type FlagColor,
+} from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
@@ -21,10 +32,13 @@ const USAGE = `Usage:
   applemail get --id <n> [options]
   applemail thread --id <n> [options]
   applemail bridge-check --id <n>
-  applemail flag --id <n> [--dry-run]      (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail flag --id <n> [--color <c>] [--dry-run]
+                                           (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail unflag --id <n> [--dry-run]    (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-read --id <n> [--dry-run]   (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail mark-unread --id <n> [--dry-run] (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail mark-junk --id <n> [--dry-run]   (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail mark-not-junk --id <n> [--dry-run] (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail move --id <n> --dest <mailbox url> [--cross-account] [--dry-run]
                                            (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail trash --id <n> [--dry-run]     (needs APPLEMAIL_ENABLE_WRITE=1)
@@ -58,6 +72,7 @@ Options:
   --limit <n>        Max rows (default 50, hard cap 1000)
                      Any option may be written --option=value, which also
                      passes a value that itself begins with --
+  --color <c>        Flag colour for flag: ${FLAG_COLORS.join(", ")}
   --offset <n>       Character offset into decoded body (get)
   --max-body <n>     Max body characters to return (get)
   --help             Show this help
@@ -82,6 +97,10 @@ async function main(): Promise<void> {
   }
 
   const flags = parseFlags(args.slice(1));
+  // Checked before any command runs, so no command can silently ignore it.
+  if (flags.color !== undefined && command !== "flag") {
+    fail("--color only applies to flag");
+  }
   // Compose reads nothing from the index, so it opens no session.
   if (command === "compose") {
     if (!flags.dryRun && !composeEnabled()) {
@@ -143,7 +162,14 @@ async function main(): Promise<void> {
       printJson({ index: { subject: row.subject, mailbox: row.mailbox }, ref, mail: probeMessage(ref) });
       return;
     }
-    if (command === "flag" || command === "unflag" || command === "mark-read" || command === "mark-unread") {
+    if (
+      command === "flag" ||
+      command === "unflag" ||
+      command === "mark-read" ||
+      command === "mark-unread" ||
+      command === "mark-junk" ||
+      command === "mark-not-junk"
+    ) {
       if (!flags.dryRun && !writeEnabled()) {
         fail(`writing is disabled. Set ${WRITE_ENV}=1 to allow it, or pass --dry-run to see what would change.`);
       }
@@ -152,9 +178,13 @@ async function main(): Promise<void> {
       }
       const options = { dryRun: flags.dryRun === true };
       printJson(
-        command === "flag" || command === "unflag"
-          ? setFlag(session.index, flags.id, command === "flag", options)
-          : setRead(session.index, flags.id, command === "mark-read", options),
+        command === "flag" && flags.color !== undefined
+          ? setFlagColor(session.index, flags.id, flags.color, options)
+          : command === "flag" || command === "unflag"
+            ? setFlag(session.index, flags.id, command === "flag", options)
+            : command === "mark-junk" || command === "mark-not-junk"
+              ? setJunk(session.index, flags.id, command === "mark-junk", options)
+              : setRead(session.index, flags.id, command === "mark-read", options),
       );
       return;
     }
@@ -223,6 +253,7 @@ type Flags = {
   cc?: string;
   bcc?: string;
   body?: string;
+  color?: FlagColor;
 };
 
 function parseFlags(argv: string[]): Flags {
@@ -324,6 +355,14 @@ function parseFlags(argv: string[]): Flags {
       case "--dest":
         flags.dest = next();
         break;
+      case "--color": {
+        const value = next();
+        if (!(FLAG_COLORS as readonly string[]).includes(value)) {
+          fail(`--color must be one of ${FLAG_COLORS.join(", ")}`);
+        }
+        flags.color = value as FlagColor;
+        break;
+      }
       case "--cross-account":
         flags.crossAccount = true;
         break;
