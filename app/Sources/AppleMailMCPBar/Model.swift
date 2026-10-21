@@ -8,6 +8,7 @@
 import AppKit
 import Foundation
 import Observation
+import ServiceManagement
 
 @MainActor
 @Observable
@@ -210,6 +211,37 @@ final class Model {
             NSWorkspace.shared.open(Paths.config.deletingLastPathComponent().deletingLastPathComponent())
         }
     }
+
+    // MARK: Login item
+
+    /// Whether macOS opens the app at login, as SMAppService reports it. `requiresApproval`
+    /// means it is registered but switched off under Login Items in System Settings.
+    var opensAtLogin: Bool {
+        SMAppService.mainApp.status == .enabled
+    }
+
+    var loginNeedsApproval: Bool {
+        SMAppService.mainApp.status == .requiresApproval
+    }
+
+    func setOpensAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            message = loginNeedsApproval
+                ? "Allow AppleMailMCP under Login Items in System Settings to finish turning this on."
+                : nil
+        } catch {
+            message = "Couldn't change Open at login: \(error.localizedDescription)"
+        }
+        loginRevision += 1
+    }
+
+    /// SMAppService is not observable, so a change bumps this to make the toggle re-read it.
+    var loginRevision = 0
 
     var deleteHelperBuilt: Bool {
         FileManager.default.isExecutableFile(atPath: Paths.deleteHelper.path)

@@ -10,9 +10,10 @@
 #    app/build.sh                 Developer ID if one is in the keychain, else ad hoc
 #    SIGN_IDENTITY=- app/build.sh ad hoc, for a quick local build
 #
-#  Sparkle stays switched off unless the build is given a feed and its EdDSA
-#  public key (#81): without them there is nothing to check updates against.
-#    SPARKLE_FEED_URL=https://… SPARKLE_PUBLIC_KEY=… app/build.sh
+#  Sparkle checks https://michelstorms.com/applemailmcp/sparkle/appcast.xml, signed
+#  with the "applemailmcp" EdDSA key, as the other apps' feeds are (Info.plist).
+#  SPARKLE_FEED_URL / SPARKLE_PUBLIC_KEY override them, for a test feed; set
+#  either to "" to build with updates off.
 #
 set -euo pipefail
 
@@ -42,8 +43,15 @@ ditto "$framework" "$bundle/Contents/Frameworks/Sparkle.framework"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$bundle/Contents/MacOS/AppleMailMCPBar" 2>/dev/null || true
 
 plist="$bundle/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :SUFeedURL ${SPARKLE_FEED_URL:-}" "$plist"
-/usr/libexec/PlistBuddy -c "Set :SUPublicEDKey ${SPARKLE_PUBLIC_KEY:-}" "$plist"
+if [ -n "${SPARKLE_FEED_URL+set}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :SUFeedURL $SPARKLE_FEED_URL" "$plist"
+fi
+if [ -n "${SPARKLE_PUBLIC_KEY+set}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_PUBLIC_KEY" "$plist"
+fi
+if [ -n "${VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
+fi
 if [ -n "${BUILD_NUMBER:-}" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist"
 fi

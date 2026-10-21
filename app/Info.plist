@@ -28,9 +28,11 @@
 	<string>© 2026 Michel Storms</string>
 	<key>SUEnableInstallerLauncherService</key>
 	<false/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
 	<key>SUFeedURL</key>
-	<string></string>
+	<string>https://michelstorms.com/applemailmcp/sparkle/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string></string>
+	<string>y7CbIPDoxmLrylJX4kJ5SHWnMajnAenQNblOGQaqXo8=</string>
 </dict>
 </plist>

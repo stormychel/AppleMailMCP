@@ -473,7 +473,16 @@ app/build/AppleMailMCP.app/Contents/MacOS/AppleMailMCPBar --render panel.png   #
 ( cd app && swift test )
 ```
 
-**Sparkle** is built in but stays off until a build is given a feed and its EdDSA public key (`SPARKLE_FEED_URL`, `SPARKLE_PUBLIC_KEY`); without them the panel shows no app-update row. Hosting the feed is still open: Sparkle downloads without signing in, so this private repo's releases can't serve it.
+**Updates to the app itself** come through Sparkle, from `https://michelstorms.com/applemailmcp/sparkle/appcast.xml`, the same michelstorms.com GitHub Pages site the other apps' feeds use. Updates are signed with the app's own EdDSA key, stored in the login keychain under the account `applemailmcp`. Back it up with `app/.build/artifacts/sparkle/Sparkle/bin/generate_keys --account applemailmcp -x <file>` and keep the file somewhere safe: without that key, no installed copy will accept an update. The feed URL is compiled into every copy, so it must never move.
+
+```sh
+app/release.sh --test 1.0.1                  # build, zip, sign, write the appcast; nothing notarised or published
+app/release.sh 1.0.1 -m "What changed"       # notarise, then publish into ~/Source/stormychel.github.io after a y/N prompt
+```
+
+`release.sh` numbers the build one above the highest in the live feed and refuses a version that's already there. In the site repo it commits only `applemailmcp/sparkle/`.
+
+**Open at login** is a checkbox in the panel's footer, using `SMAppService`. If macOS wants it approved, the panel says so; switch it on under General → Login Items in System Settings.
 
 ## Claude Code / MCP
 

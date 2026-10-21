@@ -207,7 +207,16 @@ struct PanelView: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 14) {
+            Toggle(isOn: Binding(
+                get: { _ = model.loginRevision; return model.opensAtLogin },
+                set: { model.setOpensAtLogin($0) }
+            )) {
+                Text("Open at login")
+            }
+            .toggleStyle(.checkbox)
+            .help(model.loginNeedsApproval ? "Waiting for approval under Login Items in System Settings" : "Start AppleMailMCP when you log in")
+            Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()
                 model.checkForUpdate()
