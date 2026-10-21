@@ -103,9 +103,11 @@ final class Model {
         defaults.set(true, forKey: Model.setupDoneKey)
     }
 
-    /// Whether any app has had a server read its store, for the setup window's last step.
+    /// Whether an app a person uses Claude in (not a background job like GrokBotMCP's
+    /// gateway) last read this store successfully, for the setup window's last step. Only
+    /// each app's newest report counts, so an older success never hides a refusal since.
     func canRead(_ kind: ServerKind) -> Bool {
-        health.contains { $0.kind == kind && $0.state == "ok" }
+        Health.byHost(health).contains { $0.host != "Background process" && $0.reports[kind]?.state == "ok" }
     }
 
     // MARK: Servers

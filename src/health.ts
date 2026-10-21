@@ -6,7 +6,7 @@
 //
 
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -37,20 +37,35 @@ export function healthDir(env: NodeJS.ProcessEnv = process.env): string | null {
   return env.HOME ? join(env.HOME, ".local/share/applemail/health") : null;
 }
 
-/** Opens what `find` names for reading and closes it again, sorting any failure into a state. */
-export function probe(find: () => string): { state: HealthState; detail: string | null } {
+/**
+ * Opens what `find` names for reading and closes it again, sorting any failure
+ * into a state. The store finders test paths with existsSync, which turns a
+ * TCC refusal into a plain "not found"; so when finding fails, listing `root`
+ * — the protected folder the store lives in — tells a refusal from a store
+ * that is really not there.
+ */
+export function probe(find: () => string, root?: string): { state: HealthState; detail: string | null } {
   try {
     closeSync(openSync(find(), "r"));
     return { state: "ok", detail: null };
   } catch (error) {
-    const code = (error as { code?: string }).code ?? "";
-    const message = error instanceof Error ? error.message : String(error);
-    // A TCC refusal surfaces as EPERM from open or readdir, whichever touches the store first.
-    if (code === "EPERM" || code === "EACCES" || /operation not permitted/i.test(message)) {
-      return { state: "denied", detail: null };
+    if (isDenied(error)) return { state: "denied", detail: null };
+    if (root !== undefined) {
+      try {
+        readdirSync(root);
+      } catch (rootError) {
+        if (isDenied(rootError)) return { state: "denied", detail: null };
+      }
     }
-    return { state: "unavailable", detail: message };
+    return { state: "unavailable", detail: error instanceof Error ? error.message : String(error) };
   }
+}
+
+// A TCC refusal surfaces as EPERM from open or readdir, whichever touches the store first.
+function isDenied(error: unknown): boolean {
+  const code = (error as { code?: string }).code ?? "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "EPERM" || code === "EACCES" || /operation not permitted/i.test(message);
 }
 
 /**
@@ -91,7 +106,8 @@ export function processTable(): Map<number, { ppid: number; comm: string }> {
  * Never throws and never delays startup by more than a ps call: a report that
  * cannot be written must not cost the server.
  */
-export function reportHealth(server: string, find: () => string, env: NodeJS.ProcessEnv = process.env): void {
+export function reportHealth(server: string, find: () => string, root?: string, env: NodeJS.ProcessEnv = process.env): void {
+  let temporary: string | null = null;
   try {
     const dir = healthDir(env);
     if (!dir) return;
@@ -100,16 +116,17 @@ export function reportHealth(server: string, find: () => string, env: NodeJS.Pro
       server,
       host: host.name,
       hostPath: host.path,
-      ...probe(find),
+      ...probe(find, root),
       at: new Date().toISOString(),
     };
     mkdirSync(dir, { recursive: true });
     const slug = host.name.replace(/[^A-Za-z0-9]+/g, "-");
     const file = join(dir, `${server}--${slug}.json`);
-    const temporary = `${file}.${process.pid}.tmp`;
+    temporary = `${file}.${process.pid}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(report, null, 2)}\n`);
     renameSync(temporary, file);
   } catch {
-    // Reporting is advisory.
+    // Reporting is advisory; only a half-written temporary file is cleaned up.
+    if (temporary) rmSync(temporary, { force: true });
   }
 }

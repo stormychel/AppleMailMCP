@@ -609,12 +609,32 @@ enum Health {
         var date: Date? { try? Date(at, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) }
     }
 
-    static func read(dir: URL = Paths.health) -> [Report] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        return names.filter { $0.hasSuffix(".json") }.compactMap { name in
-            guard let data = try? Data(contentsOf: dir.appending(path: name)) else { return nil }
-            return try? JSONDecoder().decode(Report.self, from: data)
+    /// Reports this old describe an app nobody has started a server from in a month
+    /// (renamed, removed): they are deleted rather than shown, as are temporary files a
+    /// server died before renaming.
+    static let retention: TimeInterval = 30 * 24 * 3600
+
+    static func read(dir: URL = Paths.health, now: Date = Date()) -> [Report] {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        var reports: [Report] = []
+        for name in names {
+            let url = dir.appending(path: name)
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+            if name.hasSuffix(".tmp") {
+                if now.timeIntervalSince(modified) > 3600 { try? fm.removeItem(at: url) }
+                continue
+            }
+            guard name.hasSuffix(".json") else { continue }
+            if now.timeIntervalSince(modified) > retention {
+                try? fm.removeItem(at: url)
+                continue
+            }
+            if let data = try? Data(contentsOf: url), let report = try? JSONDecoder().decode(Report.self, from: data) {
+                reports.append(report)
+            }
         }
+        return reports
     }
 
     /// The reports by app, Claude first, each app's newest report per server.

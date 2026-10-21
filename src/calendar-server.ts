@@ -11,7 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { reportHealth } from "./health.ts";
-import { findCalendarStore } from "./calendar/store.ts";
+import { calendarRootForHome, findCalendarStore } from "./calendar/store.ts";
 import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { openCalendarSession, type CalendarSession } from "./calendar/session.ts";
@@ -238,7 +238,7 @@ function errorEnvelope(error: unknown) {
 
 export async function startStdioServer(): Promise<void> {
   // Which app started this server, and whether its store opened under it (#99).
-  reportHealth("calendar", () => findCalendarStore().dbPath);
+  reportHealth("calendar", () => findCalendarStore().dbPath, calendarRootForHome());
   const server = createCalendarServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

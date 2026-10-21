@@ -11,7 +11,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { reportHealth } from "./health.ts";
-import { findRemindersStore } from "./reminders/store.ts";
+import { findRemindersStore, remindersContainerForHome } from "./reminders/store.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { getReminder, listReminderLists, searchReminders } from "./reminders/reminders.ts";
 import { openRemindersSession, type RemindersSession } from "./reminders/session.ts";
@@ -199,7 +199,7 @@ export { WRITE_ENV };
 
 export async function startStdioServer(): Promise<void> {
   // Which app started this server, and whether its store opened under it (#99).
-  reportHealth("reminders", () => findRemindersStore().dbPaths[0]);
+  reportHealth("reminders", () => findRemindersStore().dbPaths[0], remindersContainerForHome());
   const server = createRemindersServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

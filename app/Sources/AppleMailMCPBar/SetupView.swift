@@ -109,7 +109,7 @@ struct SetupView: View {
     private var anyRead: Bool { ServerKind.allCases.contains(where: model.canRead) }
 
     private var blockedHosts: [String] {
-        Health.byHost(model.health).filter { $0.reports.values.contains { $0.state == "denied" } }.map { $0.host == "Claude" ? "Claude Desktop" : $0.host }
+        Health.byHost(model.health).filter { $0.host != "Background process" && $0.reports.values.contains { $0.state == "denied" } }.map { $0.host == "Claude" ? "Claude Desktop" : $0.host }
     }
 
     private var anyDenied: Bool { !blockedHosts.isEmpty }

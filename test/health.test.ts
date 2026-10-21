@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,14 @@ test("probe sorts open failures into ok, denied and unavailable", () => {
     assert.equal(probe(() => join(dir, "missing.db")).state, "unavailable");
     const eperm = Object.assign(new Error("EPERM: operation not permitted, scandir"), { code: "EPERM" });
     assert.equal(probe(() => { throw eperm; }).state, "denied");
+    // A finder that hides the refusal behind "not found" is caught by listing the root.
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    const notFound = () => { throw new Error("Mail store not found"); };
+    if (process.getuid?.() !== 0) assert.equal(probe(notFound, locked).state, "denied");
+    assert.equal(probe(notFound, join(dir, "nowhere")).state, "unavailable");
+    chmodSync(locked, 0o700);
     chmodSync(file, 0o000);
     if (process.getuid?.() !== 0) assert.equal(probe(() => file).state, "denied");
   } finally {
@@ -51,7 +59,7 @@ test("a report lands as one file per server and app, and an empty dir turns it o
   try {
     const store = join(dir, "store.db");
     writeFileSync(store, "x");
-    reportHealth("notes", () => store, { APPLEMAIL_HEALTH_DIR: join(dir, "health") });
+    reportHealth("notes", () => store, undefined, { APPLEMAIL_HEALTH_DIR: join(dir, "health") });
     const files = readdirSync(join(dir, "health"));
     assert.equal(files.length, 1);
     assert.match(files[0], /^notes--.+\.json$/);

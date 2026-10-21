@@ -41,6 +41,19 @@ struct MenuBarApp: App {
             SetupView(model: model)
         }
         .windowResizability(.contentSize)
+        .openedOnlyOnRequest()
+    }
+}
+
+extension Scene {
+    /// Opened by openWindow and nothing else: not at launch, not restored at login. Older
+    /// systems have no modifier for it, and there the MenuBarExtra declared first is what
+    /// launch presents (a launch on macOS 26 shows no window, measured).
+    func openedOnlyOnRequest() -> some Scene {
+        if #available(macOS 15.0, *) {
+            return defaultLaunchBehavior(.suppressed).restorationBehavior(.disabled)
+        }
+        return self
     }
 }
 
