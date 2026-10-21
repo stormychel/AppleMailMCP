@@ -250,3 +250,54 @@ enum RegistrationOverrides {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 }
+
+/// Collects a deploy's output as it streams in, from whichever thread the pipe calls back on.
+final class DeployOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    /// Appends a chunk and returns its last non-empty line, for the progress line.
+    func append(_ chunk: Data) -> String? {
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+        return String(decoding: chunk, as: UTF8.self)
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty }
+    }
+
+    var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Where deploy output is kept, and how a failure is read out of it (#84).
+enum DeployLog {
+    static let directory = Paths.home.appending(path: "Library/Logs/AppleMailMCP")
+
+    static func makeURL(now: Date = Date()) -> URL {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HHmmss"
+        return directory.appending(path: "deploy-\(formatter.string(from: now)).log")
+    }
+
+    static func write(_ text: String, to url: URL) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? Data(text.utf8).write(to: url, options: .atomic)
+    }
+
+    /// deploy.sh reports every failure on a line starting "deploy: ", the indented lines
+    /// after it carrying detail (a failing test's name, say). Warnings are not failures.
+    static func failure(in text: String) -> String? {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let at = lines.lastIndex(where: { $0.hasPrefix("deploy: ") && !$0.hasPrefix("deploy: warning:") }) else {
+            return nil
+        }
+        let detail = lines[(at + 1)...].prefix { $0.hasPrefix("    ") }.prefix(3).map { $0.trimmingCharacters(in: .whitespaces) }
+        return ([String(lines[at].dropFirst("deploy: ".count))] + detail).joined(separator: "\n")
+    }
+}

@@ -86,3 +86,23 @@ import Testing
         #expect(Release.parse(name: "garbage") == nil)
     }
 }
+
+@Suite struct DeployFailures {
+    @Test func readsDeploysOwnErrorLineAndItsDetail() {
+        let out = """
+          exporting origin/main (2b98550)
+        deploy: warning: the calendar delete helper did not build; delete_event will refuse until it does
+          running tests against the staged copy
+        deploy: tests failed; not deploying 2b98550
+            not ok 12 - refuses a stale id
+            # fail 1
+        """
+        #expect(DeployLog.failure(in: out) == "tests failed; not deploying 2b98550\nnot ok 12 - refuses a stale id\n# fail 1")
+    }
+
+    @Test func aWarningAloneIsNotTheFailure() {
+        #expect(DeployLog.failure(in: "deploy: warning: no swiftc\n") == nil)
+        #expect(DeployLog.failure(in: "deploy: another deploy is in progress. If none is, remove /x\n")
+            == "another deploy is in progress. If none is, remove /x")
+    }
+}
