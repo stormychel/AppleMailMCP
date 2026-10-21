@@ -21,6 +21,24 @@ Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLi
 
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
+## Install
+
+There is no npm package to install: the repo is private, nothing is compiled, and the servers run as TypeScript straight from a checkout. `scripts/deploy.sh` is the packaging step — it exports a committed revision from git into an immutable release, installs production dependencies, runs the suite, and only then points `~/.local/share/applemail/current` at it (see [Deploying](#deploying)).
+
+1. **Check Node.** `node --version` must satisfy `^24.12.0 || >=25.1.0` (see [Requirements](#requirements)); Homebrew's `node` does.
+2. **Clone and deploy.**
+   ```sh
+   git clone https://github.com/stormychel/AppleMailMCP.git && cd AppleMailMCP
+   npm ci                  # only needed to run the CLI or tests from the checkout
+   scripts/deploy.sh       # publishes origin/main to ~/.local/share/applemail/current
+   ```
+3. **Grant Full Disk Access** to whatever spawns the servers — System Settings → Privacy & Security → Full Disk Access. For Claude Code that is your terminal app (Terminal, iTerm) or the Claude Code app; for Claude Desktop it is `node` itself ([why](#claude-desktop)). Without it every call fails with `EPERM`, never with an empty result.
+4. **Register with Claude.** `scripts/deploy.sh --register` prints the `claude mcp add` commands for the deployed path; run them (or copy them from [Claude Code / MCP](#claude-code--mcp)). For Claude Desktop, edit its config file as shown under [Claude Desktop](#claude-desktop).
+5. **Verify.** `claude mcp list` shows each server connected, and `scripts/deploy.sh --status` warns if Claude points anywhere other than the deployed copy. From the checkout, `node src/cli.ts list-accounts` proves the Mail store is readable.
+6. **Writes stay off unless you opt in, per server and per client.** `APPLEMAIL_ENABLE_WRITE=1` (flag, mark read, move), `APPLECAL_ENABLE_WRITE=1` (create event) and `APPLEREM_ENABLE_WRITE=1` (create reminder) go in that server's registration — `claude mcp add -e APPLEMAIL_ENABLE_WRITE=1 …`, or the `env` block in Desktop's config. Messages has no write path. The first write asks for an Automation grant (System Settings → Privacy & Security → Automation), and Mail writes refuse unless Mail.app is already running (`APPLEMAIL_LAUNCH=1` lets them launch it). Read [Untrusted content](#untrusted-content-what-read-only-does-not-protect) before enabling any of them in a session that reads mail from strangers.
+
+To update, run `scripts/deploy.sh` again and restart Claude (running sessions keep the server process they already spawned); `scripts/deploy.sh --rollback` undoes a deploy.
+
 ## Requirements
 
 - **macOS** with Apple Mail configured (Calendar, Messages and Reminders likewise, for those servers)
@@ -163,7 +181,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [x] Benchmarks: index search vs. the AppleScript equivalent — `scripts/bench.ts` (#27), below
 - [ ] Full-text search, which the index doesn't cover — **not** through Spotlight (#30, decided below); a bounded `.emlx` body scan instead (#28)
-- [ ] Packaging + install docs
+- [x] Packaging + install docs — `scripts/deploy.sh` is the package step (no npm publish: the repo is private and nothing is compiled), and [Install](#install) walks through Full Disk Access, registration and the write switches (#29)
 
 #### Benchmark: index vs AppleScript `whose`
 
