@@ -15,7 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
 import { openIndex } from "../src/db.ts";
 import { listAccounts, listMailboxes } from "../src/mailboxes.ts";
-import { search } from "../src/search.ts";
+import { isTrashMailboxUrl, search } from "../src/search.ts";
 import { findMailStore, isInsideLiveMailStore, locateMailStore } from "../src/store.ts";
 import { createFixtureIndex } from "./fixture.ts";
 
@@ -276,5 +276,52 @@ describe("cli", () => {
     const ran = cli("--unread=yes");
     assert.equal(ran.status, 1);
     assert.match(ran.stderr, /--unread takes no value/);
+  });
+});
+
+describe("Trash mailboxes and includeDeleted (#73)", () => {
+  const trashFixture = createFixtureIndex();
+  const db = new DatabaseSync(trashFixture.indexPath);
+  db.exec(`
+    INSERT INTO subjects (ROWID, subject) VALUES (60, 'Upwork job digest'), (61, 'Gmail job digest');
+    INSERT INTO mailboxes (ROWID, url, total_count, unread_count) VALUES
+      (60, 'imap://AAA-111/Deleted%20Messages', 1, 0),
+      (61, 'imap://CCC-333/%5BGmail%5D/Trash', 1, 0);
+    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size) VALUES
+      (60, 1, 60, 1700009000, 1700009000, 60, 1, 0, 0, 160, 10),
+      (61, 1, 61, 1700009100, 1700009100, 61, 1, 0, 0, 161, 10);
+  `);
+  db.close();
+  const trashIndex = openIndex(trashFixture.indexPath);
+  after(() => {
+    trashIndex.close();
+    rmSync(trashFixture.dir, { recursive: true, force: true });
+  });
+
+  it("leaves Trash out of a plain search, as it does deleted messages", () => {
+    const ids = search(trashIndex, { subject: "job digest" }).messages.map((m) => m.id);
+    assert.deepEqual(ids, []);
+  });
+
+  it("brings Trash back with includeDeleted", () => {
+    const ids = search(trashIndex, { subject: "job digest", includeDeleted: true }).messages.map((m) => m.id);
+    assert.deepEqual(ids.sort(), [60, 61]);
+  });
+
+  it("searches a Trash the caller names, without includeDeleted", () => {
+    const ids = search(trashIndex, { mailbox: "Deleted Messages" }).messages.map((m) => m.id);
+    assert.deepEqual(ids, [60]);
+  });
+
+  it("still finds a message in the Trash by id or conversation", () => {
+    assert.equal(search(trashIndex, { id: 60 }).count, 1);
+    assert.equal(search(trashIndex, { conversationId: 161 }).count, 1);
+  });
+
+  it("does not take an ordinary mailbox for a Trash", () => {
+    assert.equal(isTrashMailboxUrl("imap://AAA-111/INBOX"), false);
+    assert.equal(isTrashMailboxUrl("imap://AAA-111/Trash%20talk"), false);
+    assert.equal(isTrashMailboxUrl("imap://AAA-111/Deleted%20Messages"), true);
+    assert.equal(isTrashMailboxUrl("imap://CCC-333/%5BGmail%5D/Trash"), true);
   });
 });

@@ -14,7 +14,17 @@ import { DatabaseSync } from "node:sqlite";
 import { after, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { MOVE_SCRIPT, moveMessage, resolveWriteTarget, setFlag, setRead, writeEnabled } from "../src/mail-write.ts";
+import {
+  MAX_TRASH_IDS,
+  MOVE_SCRIPT,
+  moveMessage,
+  resolveWriteTarget,
+  setFlag,
+  setRead,
+  TRASH_MAILBOXES_SCRIPT,
+  trashMessages,
+  writeEnabled,
+} from "../src/mail-write.ts";
 import { createMailServer } from "../src/server.ts";
 import { openSession } from "../src/session.ts";
 import { createFixtureIndex } from "./fixture.ts";
@@ -84,14 +94,18 @@ describe("mail write gate (#23)", () => {
     }
   });
 
-  it("registers flag_message, mark_read and move_to_mailbox when on, annotated as writes", async () => {
+  it("registers flag_message, mark_read, move_to_mailbox and move_to_trash when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {
-      const move = list.find((t) => t.name === "move_to_mailbox");
-      assert.ok(move, "move_to_mailbox missing with the gate on");
-      // Repeating a move is not a no-op: the id it was given stops existing.
-      assert.equal(move.annotations?.idempotentHint, false);
-      assert.equal(move.annotations?.destructiveHint, false);
+      for (const name of ["move_to_mailbox", "move_to_trash"]) {
+        const move = list.find((t) => t.name === name);
+        assert.ok(move, `${name} missing with the gate on`);
+        // Repeating a move is not a no-op: the id it was given stops existing.
+        assert.equal(move.annotations?.readOnlyHint, false);
+        assert.equal(move.annotations?.idempotentHint, false);
+        // A move to the Trash is recoverable; nothing is ever deleted outright.
+        assert.equal(move.annotations?.destructiveHint, false);
+      }
       for (const name of ["flag_message", "mark_read"]) {
         const tool = list.find((t) => t.name === name);
         assert.ok(tool, `${name} missing with the gate on`);
@@ -540,5 +554,144 @@ describe("moveMessage across accounts (#66)", () => {
     } finally {
       await client.close();
     }
+  });
+});
+
+describe("trashMessages (#73)", () => {
+  const TRASH = "imap://AAA-111/Deleted%20Messages";
+  // Its own fixture: the shared one has no Trash, and the moves above must
+  // keep refusing a destination in another account.
+  const trashFixture = createFixtureIndex();
+  const db = new DatabaseSync(trashFixture.indexPath);
+  db.exec(`
+    INSERT INTO mailboxes (ROWID, url, total_count, unread_count) VALUES
+      (60, '${TRASH}', 0, 0),
+      -- iCloud also carries an unused "Deleted Items"; "Deleted Messages" wins.
+      (61, 'imap://AAA-111/Deleted%20Items', 0, 0);
+    INSERT INTO message_global_data (ROWID, message_id, message_id_header) VALUES
+      (501, 2, '<archived-20@example.com>');
+    INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size, global_message_id) VALUES
+      (20, 1, 1, 1700000000, 1700000100, 6, 0, 0, 0, 120, 10, 501);
+  `);
+  db.close();
+  after(() => rmSync(trashFixture.dir, { recursive: true, force: true }));
+  const withTrashIndex = <T>(fn: (index: ReturnType<typeof open>["index"]) => T): T => {
+    const session = openSession({ indexPath: trashFixture.indexPath });
+    try {
+      return fn(session.index);
+    } finally {
+      session.close();
+    }
+  };
+
+  /** Answers the Trash listing (no argv) and the move (seven arguments) differently, as Mail would. */
+  function mailStub(name: string, trashes: string, move = "900\u001fgone") {
+    const path = join(scratch, `${name}.sh`);
+    const log = join(scratch, `${name}.log`);
+    writeFileSync(
+      path,
+      `#!/bin/sh\ncat > /dev/null\nif [ "$1" = "-" ]; then shift; fi\necho "$#" >> "${log}"\n` +
+        `if [ "$#" -eq 0 ]; then printf '%s' "${trashes}"; else printf '%s' "${move}"; fi\n`,
+    );
+    chmodSync(path, 0o755);
+    return { path, calls: () => readFileSync(log, "utf8").trim().split("\n") };
+  }
+
+  it("guesses the account's Trash by name on a dry run, and says it guessed", () => {
+    const result = withTrashIndex((index) => trashMessages(index, [10], { dryRun: true }));
+    assert.equal(result.dryRun, true);
+    assert.equal(result.moved, 1);
+    const [only] = result.results;
+    assert.ok(only.ok);
+    assert.equal(only.trash, TRASH);
+    assert.equal(only.guessed, true);
+    assert.equal(only.from, "imap://AAA-111/INBOX");
+  });
+
+  it("reports each id on its own, so one failure does not hide the rest", () => {
+    // 11 has no Message-ID; 999 does not exist; 20's account has no Trash.
+    const result = withTrashIndex((index) => trashMessages(index, [10, 11, 999, 20, 10], { dryRun: true }));
+    assert.equal(result.moved, 1);
+    assert.equal(result.failed, 3);
+    assert.deepEqual(result.results.map((r) => r.id), [10, 11, 999, 20]);
+    const errors = result.results.flatMap((r) => (r.ok ? [] : [r.error]));
+    assert.match(errors[0], /no Message-ID header/);
+    assert.match(errors[1], /999/);
+    assert.match(errors[2], /No mailbox in this account is named like a Trash/);
+  });
+
+  it("refuses more than the cap in one call", () => {
+    const ids = Array.from({ length: MAX_TRASH_IDS + 1 }, (_, i) => i + 1);
+    assert.throws(() => withTrashIndex((index) => trashMessages(index, ids, { dryRun: true })), /At most 50/);
+    assert.throws(() => withTrashIndex((index) => trashMessages(index, [], { dryRun: true })), /No message ids/);
+  });
+
+  it("moves to the mailbox Mail names as the account's Trash, asking once per call", () => {
+    const s = mailStub("trash-real", "AAA-111\u001fDeleted Messages\n01523694\u001f[Gmail]/Trash");
+    const result = withTrashIndex((index) => trashMessages(index, [10], { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.moved, 1);
+    const [only] = result.results;
+    assert.ok(only.ok);
+    assert.equal(only.trash, TRASH);
+    assert.equal(only.guessed, false);
+    assert.equal(only.newId, 900);
+    // The Trash listing, then the move.
+    assert.deepEqual(s.calls(), ["0", "7"]);
+  });
+
+  it("refuses an account Mail names no Trash for, and never moves it", () => {
+    const s = mailStub("trash-none", "CCC-333\u001fTrash");
+    const result = withTrashIndex((index) => trashMessages(index, [10], { osascriptPath: s.path, isMailRunning: () => true }));
+    assert.equal(result.moved, 0);
+    const [only] = result.results;
+    assert.ok(!only.ok);
+    assert.match(only.error, /names no Trash mailbox for account AAA-111/);
+    assert.deepEqual(s.calls(), ["0"]);
+  });
+
+  it("refuses a Trash path Mail names that the index does not have", () => {
+    const s = mailStub("trash-unknown-path", "AAA-111\u001fPapierkorb");
+    const result = withTrashIndex((index) => trashMessages(index, [10], { osascriptPath: s.path, isMailRunning: () => true }));
+    const [only] = result.results;
+    assert.ok(!only.ok);
+    assert.match(only.error, /names "Papierkorb" as this account's Trash, but the index has no mailbox/);
+    assert.deepEqual(s.calls(), ["0"]);
+  });
+
+  it("matches Mail's Trash name to the index whatever its Unicode normalisation", () => {
+    const db = new DatabaseSync(trashFixture.indexPath);
+    db.exec(`
+      INSERT INTO mailboxes (ROWID, url, total_count, unread_count)
+        VALUES (62, 'imap://CCC-333/${encodeURIComponent("Éléments supprimés".normalize("NFD"))}', 0, 0);
+    `);
+    db.close();
+    const s = mailStub("trash-nfc", `CCC-333\u001f${"Éléments supprimés".normalize("NFC")}`);
+    const result = withTrashIndex((index) => trashMessages(index, [20], { osascriptPath: s.path, isMailRunning: () => true }));
+    const [only] = result.results;
+    assert.ok(only.ok, JSON.stringify(only));
+    assert.equal(only.to, `imap://CCC-333/${encodeURIComponent("Éléments supprimés".normalize("NFD"))}`);
+  });
+
+  it("refuses a message that is already in the Trash", () => {
+    const db = new DatabaseSync(trashFixture.indexPath);
+    db.exec(`
+      INSERT INTO message_global_data (ROWID, message_id, message_id_header) VALUES (502, 3, '<binned-21@example.com>');
+      INSERT INTO messages (ROWID, sender, subject, date_sent, date_received, mailbox, read, flagged, deleted, conversation_id, size, global_message_id)
+        VALUES (21, 1, 1, 1700000000, 1700000100, 60, 0, 0, 0, 121, 10, 502);
+    `);
+    db.close();
+    const result = withTrashIndex((index) => trashMessages(index, [21], { dryRun: true }));
+    const [only] = result.results;
+    assert.ok(!only.ok);
+    assert.match(only.error, /already in imap:\/\/AAA-111\/Deleted%20Messages/);
+  });
+
+  it("only reads in the Trash listing script, and rebuilds nested paths", () => {
+    assert.doesNotMatch(TRASH_MAILBOXES_SCRIPT, /\b(move|delete|set (read|flagged|deleted) status)\b/);
+    assert.match(TRASH_MAILBOXES_SCRIPT, /container of current/);
+    // Every tell is guarded, so a Mail that quits mid-listing is not relaunched.
+    const tells = TRASH_MAILBOXES_SCRIPT.match(/tell application "Mail"/g) ?? [];
+    const guarded = TRASH_MAILBOXES_SCRIPT.match(/my requireMail\(\)\n\s+tell application "Mail"/g) ?? [];
+    assert.equal(guarded.length, tells.length);
   });
 });

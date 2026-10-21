@@ -14,7 +14,7 @@ import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
-import { moveMessage, setFlag, setRead, WRITE_ENV, writeEnabled } from "./mail-write.ts";
+import { MAX_TRASH_IDS, moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
 export const MCP_DEFAULT_LIMIT = 20;
@@ -94,7 +94,13 @@ export function createMailServer(
         mailbox: z.string().optional().describe("Mailbox url/path substring"),
         unread: z.boolean().optional(),
         flagged: z.boolean().optional(),
-        includeDeleted: z.boolean().optional(),
+        includeDeleted: z
+          .boolean()
+          .optional()
+          .describe(
+            "Include messages marked deleted and, unless mailbox is given, messages in a Trash mailbox " +
+              "(Trash, Deleted Messages, Deleted Items, Bin). Default false.",
+          ),
         limit: limitSchema.describe(`Max rows (default ${MCP_DEFAULT_LIMIT}, cap ${MCP_MAX_LIMIT})`),
       },
       annotations: READ_ONLY,
@@ -264,6 +270,37 @@ export function createMailServer(
           moveMessage(session.index, args.id, args.mailbox, {
             dryRun: args.dryRun === true,
             allowCrossAccount: args.allowCrossAccount === true,
+            osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
+          }),
+        ),
+    );
+
+    server.registerTool(
+      "move_to_trash",
+      {
+        title: "Move to Trash",
+        description:
+          `Moves up to ${MAX_TRASH_IDS} messages, each to its own account's Trash, through Mail.app. Nothing is ` +
+          "deleted: it is a move to the mailbox Mail itself names as that account's Trash, after the same " +
+          "Message-ID check as flag_message, and an account without one is refused. Each id gets its own " +
+          "result, ok or not, so one failure does not stop the rest. As with move_to_mailbox the id stops " +
+          "working once moved: newId is the message's id in the Trash, and move_to_mailbox with newId undoes " +
+          "it. dryRun does not contact Mail.app, so it picks the Trash by name and marks it guessed.",
+        inputSchema: {
+          ids: z
+            .array(z.number().int().positive())
+            .min(1)
+            .max(MAX_TRASH_IDS)
+            .describe("messages.ROWID values from search_mail"),
+          dryRun: z.boolean().optional().describe("Resolve each message and its Trash from the index without contacting Mail.app"),
+        },
+        annotations: MOVES,
+      },
+      async (args) =>
+        withSession((session) =>
+          trashMessages(session.index, args.ids, {
+            dryRun: args.dryRun === true,
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
           }),

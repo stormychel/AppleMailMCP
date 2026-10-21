@@ -6,7 +6,7 @@ Despite the name, this is **one repo holding four servers** — Mail is only the
 
 | Server | MCP name | Server entry | CLI entry | Writes |
 |---|---|---|---|---|
-| Mail | `applemail` | `src/server.ts` | `src/cli.ts` | `flag_message`, `mark_read`, `move_to_mailbox`, behind `APPLEMAIL_ENABLE_WRITE=1` |
+| Mail | `applemail` | `src/server.ts` | `src/cli.ts` | `flag_message`, `mark_read`, `move_to_mailbox`, `move_to_trash`, behind `APPLEMAIL_ENABLE_WRITE=1` |
 | Calendar | `applecalendar` | `src/calendar-server.ts` | `src/calendar-cli.ts` | `create_event`, behind `APPLECAL_ENABLE_WRITE=1` |
 | Messages | `applemessages` | `src/messages-server.ts` | `src/messages-cli.ts` | none — no write path exists, not even gated |
 | Reminders | `applereminders` | `src/reminders-server.ts` | `src/reminders-cli.ts` | `create_reminder`, behind `APPLEREM_ENABLE_WRITE=1` |
@@ -122,7 +122,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 
 - [x] Locate the store; detect the `V*` version directory instead of hard-coding `V10`
 - [x] Clone the live index to a temp snapshot; SQLite never opens `~/Library/Mail`
-- [x] `search` — filter by sender, recipient, subject substring, date range, mailbox, read/flagged, `deleted = 0` by default
+- [x] `search` — filter by sender, recipient, subject substring, date range, mailbox, read/flagged, `deleted = 0` by default. `deleted` is the IMAP `\Deleted` flag, which a message in the Trash does not carry, so a search without `includeDeleted` also leaves out mailboxes whose url ends in `Trash`, `Deleted Messages`, `Deleted Items` or `Bin` (#73). It does not when `mailbox` is given, or for a lookup by id or thread. A Trash under another name, a localised one for example, is not recognised
 - [x] `list-mailboxes`, `list-accounts` (parse account UUIDs out of `mailboxes.url`)
 - [x] Return structured rows: id, date, from, to, subject, mailbox, has-attachments, body-availability
 - [x] Output JSON; convert epochs to ISO-8601
@@ -151,7 +151,7 @@ A byte-count line, then RFC-822 message, then a plist trailer of Mail's own meta
 This is where blast radius appears. Nothing here ships until Stages 1–3 are solid.
 
 - [x] AppleScript bridge via `osascript` — this half cannot use the SQLite path. One runner (`src/osascript.ts`) now serves Mail, Calendar and Reminders: script on stdin, every value as argv, a 10-minute timeout (long enough to answer the first-run Automation prompt), and plain-language errors for a missing Automation grant or app. `src/mail-bridge.ts` maps an index ROWID to the same message in Mail.app — verified on this Mac that Mail's AppleScript message `id` is the ROWID, the `imap://` account part is the AppleScript `account id`, and the decoded path addresses the mailbox, nested ones included; `local://` is an On My Mac mailbox. `applemail bridge-check --id <n>` asks Mail for that message, read-only. No write tool exists yet
-- [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message`, `mark_read` and `move_to_mailbox` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
+- [ ] `send_mail`, `reply`, `create_draft`, `flag`, `mark_read`, `move_to_mailbox` — **`flag_message`, `mark_read` and `move_to_mailbox` shipped** (#23, #21): before changing anything it confirms Mail's copy has the Message-ID the index recorded, so an id that went stale across an index rebuild fails instead of flagging a different message. `move_to_trash` (#73) takes up to 50 ids and moves each to its own account's Trash, reporting per id. It never deletes anything: it is a `move_to_mailbox` to the mailbox Mail.app lists inside its top-level Trash for that account, and an account Mail lists none for is refused. Mail's own `delete` is not used, because with an account's "move deleted messages to the Trash" setting off it flags the message deleted in place for the server to expunge. `create_draft` is blocked on #58: Mail's AppleScript leaves an outgoing message behind that stops Mail from quitting
 - [ ] **Draft-first default**: compose creates a draft; actually sending is a separate, explicitly-confirmed call
 - [x] Config switch defaulting to read-only, so the write tools aren't even registered unless enabled — `APPLEMAIL_ENABLE_WRITE=1`, separate from Calendar's and Reminders' switches, and forced off in the deploy smoke check
 - [x] Handle Mail.app not running, and the first-run TCC Automation prompt — **refuse by default** (#24). Every Mail script checks the process list first (`pgrep -U <this user>`, ~40ms, no Automation grant, cannot launch anything), and every `tell` in every Mail script is preceded by its own re-check in the same osascript run, so Mail quitting in between cannot end in it being relaunched. With `APPLEMAIL_LAUNCH=1` those re-checks stand aside and fails with "Mail.app is not running" rather than letting `tell application "Mail"` start it and a sync. `APPLEMAIL_LAUNCH=1` opts into launching. The first-run Automation prompt blocks `osascript` until it is answered, which the runner's 10-minute timeout allows for; a denial comes back as -1743 with where to grant it
@@ -404,6 +404,7 @@ APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts flag --id 121906   # and unflag to undo
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts mark-read --id 121906   # and mark-unread to undo
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts move --id 121906 --dest 'imap://<account>/Archive'   # prints the new id
 APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts move --id 121906 --dest 'local://<account>/Deleted' --cross-account   # another account: a copy, then a delete
+APPLEMAIL_ENABLE_WRITE=1 node src/cli.ts trash --id 121906   # to its account's Trash; prints the new id
 node src/cli.ts list-mailboxes
 node src/cli.ts list-accounts
 node src/cli.ts mcp          # stdio MCP server
