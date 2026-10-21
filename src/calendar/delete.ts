@@ -197,7 +197,10 @@ export function deleteEvent(
   };
 }
 
-type HelperAnswer = { title: string; calendar: string; start: string; span: string };
+/** spawn errors that mean the helper process never ran. */
+const LAUNCH_FAILURES = new Set(["ENOENT", "EACCES", "ENOEXEC", "EPERM", "ENOTDIR"]);
+
+type HelperAnswer ={ title: string; calendar: string; start: string; span: string };
 
 /**
  * The helper answers one JSON object. Anything else — a crash, a timeout,
@@ -209,10 +212,16 @@ function runHelper(helper: string, args: string[], timeoutMs: number): HelperAns
   const unknown = (why: string) =>
     new Error(`${why}, so whether the event was deleted is unknown. Check Calendar before retrying.`);
   if (result.error) {
-    if ((result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-      throw unknown("The EventKit helper did not answer in time");
+    const code = (result.error as NodeJS.ErrnoException).code ?? "";
+    // Only a helper that never started can be said to have done nothing. A
+    // timeout or an output overflow comes after it was running, and possibly
+    // after it deleted.
+    if (LAUNCH_FAILURES.has(code)) {
+      throw new Error(`Could not run the EventKit helper: ${result.error.message}. Nothing was deleted.`);
     }
-    throw new Error(`Could not run the EventKit helper: ${result.error.message}. Nothing was deleted.`);
+    throw unknown(
+      code === "ETIMEDOUT" ? "The EventKit helper did not answer in time" : `The EventKit helper failed (${result.error.message})`,
+    );
   }
   let parsed: unknown;
   try {

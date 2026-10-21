@@ -215,10 +215,13 @@ case "occurrence", "future":
         end: anchor.addingTimeInterval(2 * 86400),
         calendars: [event.calendar],
     )
-    // Matched on the occurrence's original date or its current start, so an
-    // occurrence that was moved can be named either way.
+    // Matched on the current start only, which is what search_events prints.
+    // Accepting the original date as well let two occurrences answer to one
+    // date — one moved away from it, another moved onto it — and the window
+    // could not see the first. Every event starting at the anchor is inside
+    // the window, so exactly-one here is exactly-one in the series.
     let found = store.events(matching: window).filter {
-        $0.calendarItemIdentifier == uid && (matches($0.occurrenceDate, when) || matches($0.startDate, when))
+        $0.calendarItemIdentifier == uid && matches($0.startDate, when)
     }
     guard found.count == 1, let occurrence = found.first else {
         fail("occurrence", "Event \(uid) has \(found.count) occurrences at \(spec), not exactly one. Nothing was deleted.")
@@ -227,6 +230,12 @@ case "occurrence", "future":
     ekSpan = span == "future" ? .futureEvents : .thisEvent
 default:
     break
+}
+
+// Again for the occurrence itself: a changed occurrence can carry attendees
+// its series does not, and deleting it would cancel on them just the same.
+if target.hasAttendees && (target.organizer == nil || target.organizer?.isCurrentUser == true) {
+    fail("organiser", "That occurrence of \(uid) has attendees and you organise it (or its organiser is unknown); deleting it would send cancellations. Nothing was deleted.")
 }
 
 let summary: [String: Any] = [

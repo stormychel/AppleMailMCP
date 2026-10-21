@@ -212,6 +212,23 @@ describe("deleteEvent, through a stub helper (#42)", () => {
     }
   });
 
+  it("says nothing was deleted only when the helper never started", () => {
+    const helper = stubHelper("not-executable", OK);
+    chmodSync(helper.path, 0o644);
+    assert.throws(
+      () => withIndex((index) => deleteEvent(index, { uid: "UID-ANCIENT" }, { helperPath: helper.path })),
+      /Could not run the EventKit helper.*Nothing was deleted/,
+    );
+    // A helper that started and then ran out of time may already have deleted.
+    const slow = join(scratch, "slow.sh");
+    writeFileSync(slow, "#!/bin/sh\nsleep 5\n");
+    chmodSync(slow, 0o755);
+    assert.throws(
+      () => withIndex((index) => deleteEvent(index, { uid: "UID-ANCIENT" }, { helperPath: slow, timeoutMs: 200 })),
+      /did not answer in time, so whether the event was deleted is unknown/,
+    );
+  });
+
   it("says how to build the helper when it is missing", () => {
     assert.throws(
       () => withIndex((index) => deleteEvent(index, { uid: "UID-ANCIENT" }, { helperPath: join(scratch, "nope") })),
