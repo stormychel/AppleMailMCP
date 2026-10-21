@@ -109,14 +109,11 @@ enum License {
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        var form = URLComponents()
-        form.queryItems = [
-            URLQueryItem(name: "product_id", value: productID),
-            URLQueryItem(name: "license_key", value: key.trimmingCharacters(in: .whitespacesAndNewlines)),
-            URLQueryItem(name: "increment_uses_count", value: (counting ?? activating) ? "true" : "false"),
-        ]
-        // URLComponents leaves "+" alone, which a form body reads as a space.
-        request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
+        request.httpBody = Data(formBody([
+            ("product_id", productID),
+            ("license_key", key.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("increment_uses_count", (counting ?? activating) ? "true" : "false"),
+        ]).utf8)
         let (data, response) = try await fetch(request)
         // Gumroad answers with 200, or 404 and a JSON body for an unknown key. Anything else
         // (rate limiting, an outage, a captive portal) is a failed check, not an answer.
@@ -124,6 +121,15 @@ enum License {
               let verdict = verdict(from: data, activating: activating)
         else { throw URLError(.badServerResponse) }
         return verdict
+    }
+
+    /// An x-www-form-urlencoded body with everything but unreserved characters escaped:
+    /// a product id is base64, so it can hold "+", "/" and "=", none of which may pass raw.
+    static func formBody(_ fields: [(String, String)]) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return fields.map { name, value in
+            "\(name)=\(value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")"
+        }.joined(separator: "&")
     }
 
     /// A key's fingerprint, kept in defaults to recognise a key already counted on this Mac
