@@ -14,6 +14,7 @@ import { parseDateInput } from "./format.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { DEFAULT_BODY_CHARS, getMessage, getThread } from "./message.ts";
 import { search } from "./search.ts";
+import { COMPOSE_ENV, composeDraft, composeEnabled, MAX_BODY_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS } from "./mail-compose.ts";
 import { MAX_TRASH_IDS, moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { openSession, type MailSession } from "./session.ts";
 
@@ -48,13 +49,14 @@ const limitSchema = z.number().int().min(1).max(MCP_MAX_LIMIT).optional();
 
 export function createMailServer(
   sessionFactory: () => MailSession = () => openSession(),
-  options: { enableWrite?: boolean; osascriptPath?: string; isMailRunning?: () => boolean } = {},
+  options: { enableWrite?: boolean; enableCompose?: boolean; osascriptPath?: string; isMailRunning?: () => boolean } = {},
 ): McpServer {
   const enableWrite = options.enableWrite ?? writeEnabled();
+  const enableCompose = options.enableCompose ?? composeEnabled();
   const server = new McpServer({
     name: "applemail",
     version: "0.4.0",
-    title: enableWrite ? "Apple Mail" : "Apple Mail (read-only)",
+    title: enableWrite || enableCompose ? "Apple Mail" : "Apple Mail (read-only)",
   });
 
   const withSession = async (fn: (session: MailSession) => Promise<unknown> | unknown) => {
@@ -308,10 +310,60 @@ export function createMailServer(
     );
   }
 
+  // Its own switch, not the write one: see composeEnabled.
+  if (enableCompose) {
+    const addresses = z.array(z.string()).optional();
+    server.registerTool(
+      "compose_draft",
+      {
+        title: "Compose Draft",
+        description:
+          "Opens a compose window in Mail.app, filled in with the recipients, subject and plain-text body given, " +
+          "and leaves it there for the user. Nothing is sent and nothing is saved: the user reads the window and " +
+          "presses Send, edits it, or closes it. There is deliberately no send tool in this server — the " +
+          "confirmation is the user pressing Send in Mail, not anything a model can pass. Each call opens a new " +
+          "window, so do not repeat it for the same message. from must be one of the user's own account " +
+          `addresses. Addresses are bare (name@example.com); at most ${MAX_RECIPIENTS} recipients in all. ` +
+          "dryRun validates without contacting Mail.app.",
+        inputSchema: {
+          to: addresses.describe("Recipient addresses"),
+          cc: addresses.describe("Cc addresses"),
+          bcc: addresses.describe("Bcc addresses"),
+          subject: z.string().max(MAX_SUBJECT_CHARS).optional(),
+          body: z.string().max(MAX_BODY_CHARS).optional().describe("Plain text"),
+          from: z.string().optional().describe("Sending address; one of the user's accounts. Mail's default when omitted"),
+          dryRun: z.boolean().optional().describe("Validate without contacting Mail.app"),
+        },
+        annotations: {
+          readOnlyHint: false,
+          // Nothing leaves the machine and nothing existing changes: a window
+          // opens, and the user decides what happens to it.
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async (args) => {
+        try {
+          const { dryRun, ...input } = args;
+          const result = composeDraft(input, {
+            dryRun: dryRun === true,
+            osascriptPath: options.osascriptPath,
+            isMailRunning: options.isMailRunning,
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }] };
+        }
+      },
+    );
+  }
+
   return server;
 }
 
-export { WRITE_ENV };
+export { COMPOSE_ENV, WRITE_ENV };
 
 export async function startStdioServer(): Promise<void> {
   const server = createMailServer();

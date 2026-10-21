@@ -259,7 +259,7 @@ async function toolsOf(script) {
     args: [script],
     // The gate is read at registration time, so an operator env that happens to
     // enable writes must not change what a release is verified to expose.
-    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "" },
+    env: { ...process.env, APPLECAL_ENABLE_WRITE: "", APPLEREM_ENABLE_WRITE: "", APPLEMAIL_ENABLE_WRITE: "", APPLEMAIL_ENABLE_COMPOSE: "" },
   });
   const client = new Client({ name: "deploy-smoke", version: "0" });
   await client.connect(transport);
@@ -298,7 +298,7 @@ for (const check of checks) {
   if (names.join(",") !== check.expected.join(",")) {
     throw new Error(`${check.label}: unexpected tools: ${names.join(", ")}`);
   }
-  if (names.some((n) => /send|reply|flag|move|draft|delete|create|update/i.test(n))) {
+  if (names.some((n) => /send|reply|flag|move|draft|compose|delete|create|update|trash/i.test(n))) {
     throw new Error(`${check.label}: a write verb appeared in a release that gates writes off`);
   }
 }

@@ -8,6 +8,7 @@
 
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";
+import { COMPOSE_ENV, composeDraft, composeEnabled } from "./mail-compose.ts";
 import { moveMessage, setFlag, setRead, trashMessages, WRITE_ENV, writeEnabled } from "./mail-write.ts";
 import { listAccounts, listMailboxes } from "./mailboxes.ts";
 import { getMessage, getThread } from "./message.ts";
@@ -27,6 +28,10 @@ const USAGE = `Usage:
   applemail move --id <n> --dest <mailbox url> [--cross-account] [--dry-run]
                                            (needs APPLEMAIL_ENABLE_WRITE=1)
   applemail trash --id <n> [--dry-run]     (needs APPLEMAIL_ENABLE_WRITE=1)
+  applemail compose [--to <a,b>] [--cc <a,b>] [--bcc <a,b>] [--subject <text>]
+                    [--body <text>] [--from <own address>] [--dry-run]
+                                           (needs APPLEMAIL_ENABLE_COMPOSE=1)
+                     Opens a filled-in compose window in Mail. Never sends.
   applemail list-mailboxes [options]
   applemail list-accounts [options]
   applemail mcp
@@ -77,6 +82,27 @@ async function main(): Promise<void> {
   }
 
   const flags = parseFlags(args.slice(1));
+  // Compose reads nothing from the index, so it opens no session.
+  if (command === "compose") {
+    if (!flags.dryRun && !composeEnabled()) {
+      fail(`composing is disabled. Set ${COMPOSE_ENV}=1 to allow it, or pass --dry-run to check the input.`);
+    }
+    const list = (value: string | undefined) => (value === undefined ? undefined : value.split(",").filter((a) => a.trim()));
+    printJson(
+      composeDraft(
+        {
+          to: list(flags.to),
+          cc: list(flags.cc),
+          bcc: list(flags.bcc),
+          subject: flags.subject,
+          body: flags.body,
+          from: flags.from,
+        },
+        { dryRun: flags.dryRun === true },
+      ),
+    );
+    return;
+  }
   const session = openSession({ indexPath: flags.index });
   try {
     if (command === "search") {
@@ -194,6 +220,9 @@ type Flags = {
   dryRun?: boolean;
   dest?: string;
   crossAccount?: boolean;
+  cc?: string;
+  bcc?: string;
+  body?: string;
 };
 
 function parseFlags(argv: string[]): Flags {
@@ -282,6 +311,15 @@ function parseFlags(argv: string[]): Flags {
         break;
       case "--dry-run":
         flags.dryRun = true;
+        break;
+      case "--cc":
+        flags.cc = next();
+        break;
+      case "--bcc":
+        flags.bcc = next();
+        break;
+      case "--body":
+        flags.body = next();
         break;
       case "--dest":
         flags.dest = next();
