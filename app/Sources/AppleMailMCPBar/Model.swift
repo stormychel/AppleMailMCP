@@ -166,36 +166,39 @@ final class Model {
         let log = DeployLog.makeURL()
         deployLog = log
         Task.detached {
-            let output = DeployOutput()
+            // Straight into the log file rather than through a pipe: a pipe would have to be
+            // drained to EOF, which a leftover child of deploy.sh holding it open can withhold
+            // forever, and its callbacks race the final read. A file needs neither.
+            guard let handle = DeployLog.create(log) else {
+                await MainActor.run {
+                    self.deploying = false
+                    self.deployLine = "Couldn't create the deploy log at \(log.path)."
+                }
+                return
+            }
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = [script]
             process.environment = toolEnvironment()
             process.standardInput = FileHandle.nullDevice
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
-                if let last = output.append(data) {
-                    Task { @MainActor in self.deployLine = last }
-                }
-            }
+            process.standardOutput = handle
+            process.standardError = handle
             var status: Int32 = -1
             var launchError: String?
             do {
                 try process.run()
-                process.waitUntilExit()
+                while process.isRunning {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    if let last = DeployLog.lastLine(of: log) {
+                        await MainActor.run { self.deployLine = last }
+                    }
+                }
                 status = process.terminationStatus
             } catch {
                 launchError = error.localizedDescription
             }
-            pipe.fileHandleForReading.readabilityHandler = nil
-            // Whatever arrived after the last callback, so the error at the very end is kept.
-            _ = output.append(pipe.fileHandleForReading.readDataToEndOfFile())
-            let text = output.text
-            DeployLog.write(text, to: log)
+            try? handle.close()
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
             await MainActor.run {
                 self.deploying = false
                 self.refresh()

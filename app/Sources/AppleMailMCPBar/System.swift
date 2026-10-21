@@ -251,43 +251,33 @@ enum RegistrationOverrides {
     }
 }
 
-/// Collects a deploy's output as it streams in, from whichever thread the pipe calls back on.
-final class DeployOutput: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    /// Appends a chunk and returns its last non-empty line, for the progress line.
-    func append(_ chunk: Data) -> String? {
-        lock.lock()
-        data.append(chunk)
-        lock.unlock()
-        return String(decoding: chunk, as: UTF8.self)
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .last { !$0.isEmpty }
-    }
-
-    var text: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(decoding: data, as: UTF8.self)
-    }
-}
-
 /// Where deploy output is kept, and how a failure is read out of it (#84).
 enum DeployLog {
     static let directory = Paths.home.appending(path: "Library/Logs/AppleMailMCP")
 
+    /// Timestamped for reading, with a random suffix so two deploys in one second, or from
+    /// two copies of the app, never share a file.
     static func makeURL(now: Date = Date()) -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HHmmss"
-        return directory.appending(path: "deploy-\(formatter.string(from: now)).log")
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        return directory.appending(path: "deploy-\(formatter.string(from: now))-\(suffix).log")
     }
 
-    static func write(_ text: String, to url: URL) {
+    /// The log, created empty and opened for writing; nil if it cannot be made.
+    static func create(_ url: URL) -> FileHandle? {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(text.utf8).write(to: url, options: .atomic)
+        guard FileManager.default.createFile(atPath: url.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: url)
+        else { return nil }
+        return handle
+    }
+
+    /// The last non-empty line written so far, for the progress line.
+    static func lastLine(of url: URL) -> String? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }
 
     /// deploy.sh reports every failure on a line starting "deploy: ", the indented lines
