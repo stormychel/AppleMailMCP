@@ -14,6 +14,20 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            if let previous = model.updatedFrom {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                    Text("Updated to \(model.appVersion) (from \(previous))").font(.callout)
+                    Spacer(minLength: 4)
+                    Button("Dismiss", systemImage: "xmark") { model.updatedFrom = nil }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.green.opacity(0.12)))
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     servers
@@ -46,7 +60,10 @@ struct PanelView: View {
                 .frame(width: 34, height: 34)
                 .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 16, weight: .semibold)))
             VStack(alignment: .leading, spacing: 1) {
-                Text("AppleMailMCP").font(.headline)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("AppleMailMCP").font(.headline)
+                    Text(model.appVersion).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
                 Text(releaseLine).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer(minLength: 8)
@@ -55,14 +72,14 @@ struct PanelView: View {
     }
 
     private var releaseLine: String {
-        guard let release = model.release else { return "Not deployed" }
-        return "\(release.sha) · \(release.deployed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
+        guard let release = model.release else { return "Servers not deployed" }
+        return "Servers \(release.sha) · \(release.deployed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))"
     }
 
     private var overall: StatusBadge.State {
         if model.release == nil { return .off("Not deployed") }
         if model.needsRestart { return .attention("Restart needed") }
-        if case .behind = model.update { return .attention("Update ready") }
+        if case .behind = model.update { return .attention("Server update") }
         return .ok("Current")
     }
 
@@ -150,7 +167,7 @@ struct PanelView: View {
                     }
                     switch model.update {
                     case .behind(let count) where !model.deploying:
-                        Text("\(count) new on main").font(.caption).foregroundStyle(.secondary)
+                        Text(count == 1 ? "1 change on main" : "\(count) changes on main").font(.caption).foregroundStyle(.secondary)
                         Button("Deploy") { model.deploy() }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
