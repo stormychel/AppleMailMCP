@@ -117,6 +117,24 @@ describe("mail write gate (#23)", () => {
     }
   });
 
+  it("frames compose_draft results and errors as untrusted, since they can carry copied email text (#39)", async () => {
+    const server = createMailServer(open, { enableWrite: false, enableCompose: true });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "compose-untrusted", version: "0" });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+    try {
+      for (const args of [
+        { to: ["a@example.com"], subject: "Hi", body: "text", dryRun: true },
+        { to: ["not an address"], dryRun: true },
+      ]) {
+        const result = (await client.callTool({ name: "compose_draft", arguments: args })) as { content: { text: string }[] };
+        assert.equal(Object.keys(JSON.parse(result.content[0].text))[0], "untrusted", JSON.stringify(args));
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
   it("registers flag_message, mark_read, move_to_mailbox and move_to_trash when on, annotated as writes", async () => {
     const { client, list } = await tools(true);
     try {

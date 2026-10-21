@@ -414,10 +414,12 @@ export function createMailServer(
             osascriptPath: options.osascriptPath,
             isMailRunning: options.isMailRunning,
           });
-          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+          // Framed like every other result: recipients, subject and a dry run's body may
+          // have been copied out of an email (#39).
+          return { content: [{ type: "text" as const, text: JSON.stringify(markUntrusted(result), null, 2) }] };
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }] };
+          return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }), null, 2) }] };
         }
       },
     );
