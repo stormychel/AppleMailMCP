@@ -110,14 +110,24 @@ struct PanelView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(SwitchDef.all.filter { $0.server == kind }) { def in
-                        SwitchRow(def: def, isOn: Binding(get: { model.isOn(def) }, set: { model.set(def, $0) }))
+                        SwitchRow(
+                            def: def,
+                            isOn: Binding(get: { model.isOn(def) }, set: { model.set(def, $0) }),
+                            overriddenIn: model.overrides[def.name] ?? []
+                        )
                     }
                 }
                 if kind != .reminders { Divider() }
             }
-            Text("Servers pick up a change when they restart.")
+            if let places = model.overrides["APPLEMAIL_CONFIG"] {
+                Label("APPLEMAIL_CONFIG is set in \(places.joined(separator: ", ")), so those servers may not read this file.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Text("These are the config file's values. A switch also set in a Claude registration's env uses that instead. Servers pick up a change when they restart.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -291,6 +301,7 @@ private struct ServerTile: View {
 private struct SwitchRow: View {
     let def: SwitchDef
     @Binding var isOn: Bool
+    var overriddenIn: [String] = []
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -305,6 +316,11 @@ private struct SwitchRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !overriddenIn.isEmpty {
+                    Label("Overridden by env in \(overriddenIn.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
             }
             Spacer(minLength: 8)
             Toggle("", isOn: $isOn)

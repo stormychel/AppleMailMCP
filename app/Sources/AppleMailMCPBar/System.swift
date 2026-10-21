@@ -32,34 +32,55 @@ struct Release: Equatable, Sendable {
 }
 
 /// A running server process started from the deployed copy.
-struct ServerProcess: Identifiable, Equatable, Sendable {
+struct ServerProcess: Identifiable, Hashable, Sendable {
     let pid: Int32
     let kind: ServerKind
     let started: Date
 
     var id: Int32 { pid }
 
-    /// Every server started from ~/.local/share/applemail, the deployed copy Claude runs. A
-    /// development registration running from a working tree is not this app's business.
+    /// Every server this user started from the deployed copy Claude runs. A development
+    /// registration running from a working tree is not this app's business.
     static func scan() -> [ServerProcess] {
-        guard let output = run("/bin/ps", ["-axww", "-o", "pid=,lstart=,command="]) else { return [] }
-        return parse(output)
+        // C locale, so lstart's day and month names are the English ones the formatter reads.
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "C"
+        guard let output = run("/bin/ps", ["-axww", "-o", "pid=,uid=,lstart=,command="], environment: env) else {
+            return []
+        }
+        return parse(output, uid: getuid(), deployRoot: Paths.deployRoot.path)
     }
 
-    /// `ps -o pid=,lstart=,command=` output, reduced to the deployed servers in it.
-    static func parse(_ output: String) -> [ServerProcess] {
+    /// `ps -o pid=,uid=,lstart=,command=` output, reduced to the deployed servers in it.
+    ///
+    /// Strict on purpose, because Restart signals what this returns: the process must be this
+    /// user's, its executable must be node, and its last argument must be exactly a server
+    /// script under `current` or one release directory. An editor or `tail` on the same file
+    /// is not node; another user's deployment has another uid and another home.
+    static func parse(_ output: String, uid: uid_t, deployRoot: String) -> [ServerProcess] {
         var found: [ServerProcess] = []
         for line in output.split(separator: "\n") {
-            // pid, then lstart's five fields ("Tue Oct 21 07:26:46 2026"), then the command.
-            let fields = line.split(separator: " ", maxSplits: 6, omittingEmptySubsequences: true)
-            guard fields.count == 7, let pid = Int32(fields[0]) else { continue }
-            let command = String(fields[6])
-            guard command.contains("/.local/share/applemail/") else { continue }
-            guard let kind = ServerKind.allCases.first(where: { command.hasSuffix("/" + $0.script) }) else { continue }
-            guard let started = lstart.date(from: fields[1...5].joined(separator: " ")) else { continue }
+            // pid, uid, lstart's five fields ("Tue Oct 21 07:26:46 2026"), then the command.
+            let fields = line.split(separator: " ", maxSplits: 7, omittingEmptySubsequences: true)
+            guard fields.count == 8, let pid = Int32(fields[0]), UInt32(fields[1]) == uid else { continue }
+            let argv = fields[7].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            guard let executable = argv.first, URL(fileURLWithPath: executable).lastPathComponent == "node",
+                  let script = argv.last, argv.count >= 2,
+                  argv.dropFirst().dropLast().allSatisfy({ $0.hasPrefix("-") }),
+                  let kind = ServerKind.allCases.first(where: { isDeployed(script, $0, deployRoot) })
+            else { continue }
+            guard let started = lstart.date(from: fields[2...6].joined(separator: " ")) else { continue }
             found.append(ServerProcess(pid: pid, kind: kind, started: started))
         }
         return found
+    }
+
+    private static func isDeployed(_ path: String, _ kind: ServerKind, _ root: String) -> Bool {
+        if path == "\(root)/current/\(kind.script)" { return true }
+        let prefix = "\(root)/releases/"
+        guard path.hasPrefix(prefix), path.hasSuffix("/" + kind.script) else { return false }
+        let release = path.dropFirst(prefix.count).dropLast(kind.script.count + 1)
+        return !release.isEmpty && !release.contains("/")
     }
 
     static let lstart: DateFormatter = {
@@ -74,7 +95,10 @@ struct ServerProcess: Identifiable, Equatable, Sendable {
 enum ConfigFile {
     static func read() -> (switches: [String: Bool], modified: Date?, problem: String?) {
         let url = Paths.config
-        guard let data = try? Data(contentsOf: url) else { return ([:], nil, nil) }
+        guard FileManager.default.fileExists(atPath: url.path) else { return ([:], nil, nil) }
+        guard let data = try? Data(contentsOf: url) else {
+            return ([:], nil, "The config file can't be read, so every switch is off.")
+        }
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         let (switches, problem) = parse(data)
         return (switches, modified, problem)
@@ -104,7 +128,10 @@ enum ConfigFile {
     static func write(_ name: String, _ enabled: Bool) throws {
         let url = Paths.config
         var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url) {
+        // Only a file that is not there may be created afresh. One that exists but cannot be
+        // read is left alone, rather than replaced along with every other key in it.
+        if FileManager.default.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
             guard let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw ConfigError.unreadable
             }
@@ -177,4 +204,38 @@ func toolEnvironment() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     return env
+}
+
+/// Switches set in a Claude registration's own `env`, which win over the config file, so the
+/// file's value is not what that registration's server uses (#80).
+enum RegistrationOverrides {
+    static func scan() -> [String: [String]] {
+        var found: [String: [String]] = [:]
+        let home = Paths.home
+        if let root = json(home.appending(path: ".claude.json")) {
+            collect(root["mcpServers"], place: "Claude Code", into: &found)
+            for (_, project) in root["projects"] as? [String: Any] ?? [:] {
+                collect((project as? [String: Any])?["mcpServers"], place: "Claude Code (project)", into: &found)
+            }
+        }
+        let desktop = home.appending(path: "Library/Application Support/Claude/claude_desktop_config.json")
+        if let root = json(desktop) {
+            collect(root["mcpServers"], place: "Claude Desktop", into: &found)
+        }
+        return found
+    }
+
+    static func collect(_ servers: Any?, place: String, into found: inout [String: [String]]) {
+        for (_, server) in servers as? [String: Any] ?? [:] {
+            let env = (server as? [String: Any])?["env"] as? [String: Any] ?? [:]
+            for name in env.keys where SwitchDef.all.contains(where: { $0.name == name }) || name == "APPLEMAIL_CONFIG" {
+                if !(found[name]?.contains(place) ?? false) { found[name, default: []].append(place) }
+            }
+        }
+    }
+
+    private static func json(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
 }

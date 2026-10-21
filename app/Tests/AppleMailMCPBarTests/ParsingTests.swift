@@ -31,25 +31,45 @@ import Testing
 }
 
 @Suite struct ProcessParsing {
+    let root = "/Users/m/.local/share/applemail"
     let ps = """
-      101 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
-      102 Tue Oct  7 09:01:02 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/calendar-server.ts
-      103 Tue Oct 21 07:26:46 2026     node src/server.ts
-      104 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.tsx
-      105 Tue Oct 21 07:26:46 2026     /usr/bin/vim /Users/m/.local/share/applemail/notes
+      101   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
+      102   501 Tue Oct  7 09:01:02 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/calendar-server.ts
+      103   501 Tue Oct 21 07:26:46 2026     node src/server.ts
+      104   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.tsx
+      105   501 Tue Oct 21 07:26:46 2026     /usr/bin/vim /Users/m/.local/share/applemail/current/src/server.ts
+      106   501 Tue Oct 21 07:26:46 2026     tail -f /Users/m/.local/share/applemail/current/src/server.ts
+      107   502 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts
+      108   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/20261021T052408Z-cc55600/src/reminders-server.ts
+      109   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/releases/a/b/src/server.ts
+      110   501 Tue Oct 21 07:26:46 2026     node --max-old-space-size=512 /Users/m/.local/share/applemail/current/src/messages-server.ts
+      111   501 Tue Oct 21 07:26:46 2026     node /Users/m/.local/share/applemail/current/src/server.ts extra
     """
 
-    @Test func keepsOnlyDeployedServers() {
-        let found = ServerProcess.parse(ps)
-        #expect(found.map(\.pid) == [101, 102])
-        #expect(found.map(\.kind) == [.mail, .calendar])
+    @Test func keepsOnlyThisUsersDeployedNodeServers() {
+        let found = ServerProcess.parse(ps, uid: 501, deployRoot: root)
+        #expect(found.map(\.pid) == [101, 102, 108, 110])
+        #expect(found.map(\.kind) == [.mail, .calendar, .reminders, .messages])
     }
 
     @Test func readsSingleDigitDaysPaddedWithSpaces() throws {
-        let calendar = try #require(ServerProcess.parse(ps).first { $0.pid == 102 })
+        let calendar = try #require(ServerProcess.parse(ps, uid: 501, deployRoot: root).first { $0.pid == 102 })
         let parts = Calendar(identifier: .gregorian).dateComponents([.day, .hour, .minute], from: calendar.started)
         #expect(parts.day == 7)
         #expect(parts.hour == 9)
         #expect(parts.minute == 1)
+    }
+}
+
+@Suite struct Overrides {
+    @Test func findsSwitchesSetInARegistrationsEnv() {
+        var found: [String: [String]] = [:]
+        let servers: [String: Any] = [
+            "applecalendar": ["env": ["APPLECAL_ENABLE_WRITE": "1", "UNRELATED": "x"]],
+            "applemail": ["env": [String: Any]()],
+            "other": ["env": ["APPLEMAIL_CONFIG": ""]],
+        ]
+        RegistrationOverrides.collect(servers, place: "Claude Desktop", into: &found)
+        #expect(found == ["APPLECAL_ENABLE_WRITE": ["Claude Desktop"], "APPLEMAIL_CONFIG": ["Claude Desktop"]])
     }
 }

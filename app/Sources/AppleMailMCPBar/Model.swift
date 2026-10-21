@@ -22,6 +22,7 @@ final class Model {
     var deploying = false
     var deployLine: String?
     var message: String?
+    var overrides: [String: [String]] = [:]
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored let repo: URL
@@ -53,6 +54,7 @@ final class Model {
         switches = config.switches
         configModified = config.modified
         configProblem = config.problem
+        overrides = RegistrationOverrides.scan()
     }
 
     // MARK: Servers
@@ -85,13 +87,19 @@ final class Model {
     /// Ends the server processes. Claude starts a server again on its next use, though a session
     /// that already lost one may need /mcp to reconnect it.
     func restartServers() {
-        let targets = processes.filter { isStale($0) || missesConfig($0) }
-        for process in targets {
-            kill(process.pid, SIGTERM)
+        // Scanned again rather than taken from the last refresh: in between, a server can exit
+        // and its pid go to something else. Only a pid that is still the same server, with
+        // the same start time, is signalled.
+        let wanted = Set(processes.filter { isStale($0) || missesConfig($0) })
+        let targets = ServerProcess.scan().filter { wanted.contains($0) }
+        let stopped = targets.filter { kill($0.pid, SIGTERM) == 0 }.count
+        if wanted.isEmpty {
+            message = "Every server is already current."
+        } else if stopped == 0 {
+            message = "Nothing was stopped: those servers had already exited."
+        } else {
+            message = "Stopped \(stopped) server\(stopped == 1 ? "" : "s"). Claude starts them again on next use; in an open session, /mcp reconnects one."
         }
-        message = targets.isEmpty
-            ? "Every server is already current."
-            : "Stopped \(targets.count) server\(targets.count == 1 ? "" : "s"). Claude starts them again on next use; in an open session, /mcp reconnects one."
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             refresh()
@@ -159,7 +167,10 @@ final class Model {
                 self.refresh()
                 if status == 0 {
                     self.deployLine = "Deployed \(self.release?.sha ?? "")."
-                    self.update = .upToDate
+                    // deploy.sh succeeds from cached refs when GitHub is unreachable, so
+                    // "up to date" is only claimed after a fresh comparison.
+                    self.update = nil
+                    self.checkForUpdate()
                 } else {
                     self.deployLine = "Deploy failed (\(status)). Run scripts/deploy.sh in Terminal for the full log."
                 }
