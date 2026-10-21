@@ -38,7 +38,9 @@ describe("htmlToText", () => {
   it("matches the regex version it replaced on random markup", () => {
     // Small alphabet, so tags, blocks, unclosed brackets and entities collide often.
     const pieces = ["<", ">", "<>", "<b>", "</p>", "<br/>", "<script>", "</script>", "<STYLE>", "</style>",
-      "&amp;", "&lt;", "&#65;", "&", " ", "\t", "\n", "a", "x y", "</LI>", "<h2>", "</h3>"];
+      "&amp;", "&lt;", "&#65;", "&", " ", "\t", "\n", "a", "x y", "</LI>", "<h2>", "</h3>",
+      // Characters whose lowercase is longer or different, so offsets cannot drift.
+      "İ", "é", "ß", "Ω"];
     let seed = 7;
     const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31);
     for (let round = 0; round < 5000; round++) {
@@ -47,6 +49,11 @@ describe("htmlToText", () => {
       for (let i = 0; i < length; i++) input += pieces[next() % pieces.length];
       assert.equal(htmlToText(input), reference(input), JSON.stringify(input));
     }
+  });
+
+  it("keeps text after a block whose content changes length when lowercased", () => {
+    assert.equal(htmlToText("<script>İ</script>visible"), "visible");
+    assert.equal(htmlToText("İİİ<style>x</style>after"), "İİİafter");
   });
 
   it("stays fast on input built to make the old regexes backtrack", () => {

@@ -33,7 +33,9 @@ export function htmlToText(html: string): string {
  * kept, as the regex left it, and ends the scan: no later block can close either.
  */
 function removeBlocks(html: string, name: string): string {
-  const lower = html.toLowerCase();
+  // ASCII-only folding: toLowerCase can change the length ("İ" becomes "i" plus a
+  // combining dot), and offsets found in a longer copy would cut the wrong text.
+  const lower = html.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   const open = `<${name}`;
   const close = `</${name}>`;
   let out = "";
