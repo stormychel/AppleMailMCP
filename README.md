@@ -467,6 +467,28 @@ claude mcp add applereminders -s user -- node ~/.local/share/applemail/current/s
 
 To allow calendar writes, add `APPLECAL_ENABLE_WRITE=1` to that second registration's environment (`claude mcp add -e APPLECAL_ENABLE_WRITE=1 …`). Without it the server starts with three read-only tools. Reminders works the same way with `APPLEREM_ENABLE_WRITE=1` on the `applereminders` registration.
 
+### Switches in one file
+
+Every switch can also be set once, for every registration, in `~/.config/applemail/config.json` (#80). It uses the same names as the environment variables:
+
+```json
+{
+  "switches": {
+    "APPLEMAIL_ENABLE_WRITE": true,
+    "APPLECAL_ENABLE_WRITE": true
+  }
+}
+```
+
+Claude Code, Claude Desktop and GrokBotMCP on the mini then all read the same file, instead of each registration carrying its own copy. The rules:
+
+- **A set environment variable wins**, even an empty one. Existing `-e` registrations keep working, and the deploy smoke check still forces every switch off.
+- **Only `true` turns a switch on.** A missing, unreadable or malformed file leaves everything off.
+- **A change takes effect when a server starts.** Write tools are registered at startup, so restart the servers after editing the file.
+- `APPLEMAIL_CONFIG=<path>` points somewhere else. `APPLEMAIL_CONFIG=` (empty) ignores the file, which is what the test suite does.
+
+`node src/cli.ts switches` prints each switch's value and where it came from (`env`, `file` or `default`), along with any problem with the file.
+
 `-s user` makes it available in every project. Verify with `claude mcp get applemail`, and `scripts/deploy.sh --status` will warn if Claude is pointed somewhere other than the deployed copy.
 
 **Running sessions keep the process they already spawned.** A deploy affects the next one. To pick it up immediately, restart Claude Code or `pkill -f 'src/(server|calendar-server|messages-server|reminders-server)\.ts'` — each server is a stdio child and respawns on next use. Stale processes otherwise accumulate, one per session, and long-lived ones can be running code from several deploys ago.

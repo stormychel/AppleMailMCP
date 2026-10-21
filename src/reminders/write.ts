@@ -5,21 +5,21 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
+import { switchEnabled, type SwitchName } from "../config.ts";
 import { formatLocalParts, parseLocalDateTime } from "../calendar/format.ts";
 import { runOsascript } from "../osascript.ts";
 import { getReminder, listReminderLists } from "./reminders.ts";
 import type { RemindersSession } from "./session.ts";
 import type { Priority, ReminderDetail } from "./types.ts";
 
-export const WRITE_ENV = "APPLEREM_ENABLE_WRITE";
+export const WRITE_ENV = "APPLEREM_ENABLE_WRITE" satisfies SwitchName;
 
 /**
  * Off unless explicitly set, and read at registration time so the write tool
  * does not merely refuse — it does not exist. Same shape as Calendar's gate.
  */
 export function writeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[WRITE_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(WRITE_ENV, env);
 }
 
 export type NewReminder = {

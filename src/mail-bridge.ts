@@ -5,6 +5,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
+import { switchEnabled, type SwitchName } from "./config.ts";
 import { appIsRunning, runOsascript, type RunOptions } from "./osascript.ts";
 import { parseMailboxUrl } from "./store.ts";
 
@@ -109,7 +110,7 @@ on locateMessage(accountId, mailboxName, messageId)
 end locateMessage
 `;
 
-export const LAUNCH_ENV = "APPLEMAIL_LAUNCH";
+export const LAUNCH_ENV = "APPLEMAIL_LAUNCH" satisfies SwitchName;
 
 export type MailRunOptions = Omit<RunOptions, "app" | "explain"> & {
   /** Overridden in tests; by default the process list is consulted. */
@@ -144,8 +145,7 @@ export function runMailScript(script: string, args: string[], options: MailRunOp
 }
 
 export function launchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[LAUNCH_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(LAUNCH_ENV, env);
 }
 
 export type MailProbe = {

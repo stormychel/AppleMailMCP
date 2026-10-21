@@ -5,6 +5,7 @@
 //  Created by Michel Storms on 21/10/2026.
 //
 
+import { switchEnabled, type SwitchName } from "../config.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import type { ReadOnlyIndex } from "../db.ts";
 import { getEvent } from "./events.ts";
 import { EVENT_ENTITY_TYPE } from "./schema.ts";
 
-export const DELETE_ENV = "APPLECAL_ENABLE_DELETE";
+export const DELETE_ENV = "APPLECAL_ENABLE_DELETE" satisfies SwitchName;
 export const DELETE_HELPER_ENV = "APPLECAL_DELETE_HELPER";
 
 /**
@@ -21,8 +22,7 @@ export const DELETE_HELPER_ENV = "APPLECAL_DELETE_HELPER";
  * after the fact, which is what a gate exists to stop.
  */
 export function deleteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[DELETE_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(DELETE_ENV, env);
 }
 
 /** Where helpers/calendar-delete/build.sh puts the helper by default. */

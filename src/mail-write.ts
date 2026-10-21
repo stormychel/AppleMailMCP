@@ -5,6 +5,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
+import { switchEnabled, type SwitchName } from "./config.ts";
 import type { ReadOnlyIndex } from "./db.ts";
 import { NOT_FOUND_LOCALLY } from "./format.ts";
 import { isTrashMailboxUrl, TRASH_MAILBOX_NAMES } from "./search.ts";
@@ -19,7 +20,7 @@ import {
   type MailRunOptions,
 } from "./mail-bridge.ts";
 
-export const WRITE_ENV = "APPLEMAIL_ENABLE_WRITE";
+export const WRITE_ENV = "APPLEMAIL_ENABLE_WRITE" satisfies SwitchName;
 
 /**
  * Off unless explicitly set, and read when the server is built, so the mail
@@ -29,8 +30,7 @@ export const WRITE_ENV = "APPLEMAIL_ENABLE_WRITE";
  * quietly enable another.
  */
 export function writeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[WRITE_ENV];
-  return value === "1" || value?.toLowerCase() === "true";
+  return switchEnabled(WRITE_ENV, env);
 }
 
 export type WriteOptions = MailRunOptions & {
