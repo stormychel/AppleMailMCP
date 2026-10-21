@@ -101,10 +101,10 @@ final class Model {
 
     private static let verifiedKey = "licenseVerifiedAt"
     private static let revokedKey = "licenseRevoked"
-    /// The fingerprint of the last key an activation was sent for. Gumroad may count a use
-    /// even when the answer never arrives, so activating that key again on this Mac is a
-    /// re-check that counts nothing, and a timeout or keychain failure never costs a seat.
-    private static let countedKey = "licenseCountedFingerprint"
+    /// Fingerprints of every key this Mac has sent an activation for. Gumroad may count a use
+    /// even when the answer never arrives, so activating one of them again counts nothing,
+    /// and a timeout or keychain failure never costs a seat. The 3-Mac limit still applies.
+    private static let countedKey = "licenseCountedFingerprints"
 
     func refreshLicense() {
         let verified = defaults.object(forKey: Model.verifiedKey) as? Date
@@ -120,19 +120,21 @@ final class Model {
         guard !key.isEmpty, !activating else { return }
         activating = true
         let fingerprint = License.fingerprint(key)
-        let alreadyCounted = defaults.string(forKey: Model.countedKey) == fingerprint
-        if !alreadyCounted { defaults.set(fingerprint, forKey: Model.countedKey) }
+        var counted = defaults.stringArray(forKey: Model.countedKey) ?? []
+        let alreadyCounted = counted.contains(fingerprint)
+        if !alreadyCounted {
+            counted = Array((counted + [fingerprint]).suffix(20))
+            defaults.set(counted, forKey: Model.countedKey)
+        }
         Task {
             do {
-                switch try await License.verify(key: key, activating: !alreadyCounted) {
+                switch try await License.verify(key: key, activating: true, counting: !alreadyCounted) {
                 case .valid:
                     try LicenseKeychain.write(key)
                     defaults.set(Date(), forKey: Model.verifiedKey)
                     defaults.removeObject(forKey: Model.revokedKey)
                     message = "Activated. Thank you!"
                 case .rejected(let reason):
-                    // A definite no counted nothing worth keeping: a corrected key starts afresh.
-                    defaults.removeObject(forKey: Model.countedKey)
                     message = reason
                 }
             } catch {

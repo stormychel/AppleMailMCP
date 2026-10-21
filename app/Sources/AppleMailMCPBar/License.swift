@@ -97,10 +97,12 @@ enum License {
         return now.timeIntervalSince(lastVerified) > recheckInterval
     }
 
-    /// Asks Gumroad. `activating` counts a use; a periodic re-check does not.
+    /// Asks Gumroad. `activating` holds the key to the activation limit; `counting` adds a
+    /// use, which an activation does unless this Mac already sent one for the key.
     static func verify(
         key: String,
         activating: Bool,
+        counting: Bool? = nil,
         fetch: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
     ) async throws -> Verdict {
         var request = URLRequest(url: URL(string: "https://api.gumroad.com/v2/licenses/verify")!)
@@ -111,7 +113,7 @@ enum License {
         form.queryItems = [
             URLQueryItem(name: "product_id", value: productID),
             URLQueryItem(name: "license_key", value: key.trimmingCharacters(in: .whitespacesAndNewlines)),
-            URLQueryItem(name: "increment_uses_count", value: activating ? "true" : "false"),
+            URLQueryItem(name: "increment_uses_count", value: (counting ?? activating) ? "true" : "false"),
         ]
         // URLComponents leaves "+" alone, which a form body reads as a space.
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
