@@ -24,6 +24,12 @@ export type RemoteSection = "sources" | "options" | "links" | "writes";
 
 export type RemoteSettings = {
   path: string | null;
+  /**
+   * The file exists but is not a readable JSON object. Read sources then fail
+   * closed (all off), as writes and links already do, rather than falling back
+   * to defaults that could turn a source back on.
+   */
+  malformed: boolean;
   /** 0 when there is no file; reconcile compares it to spot a change. */
   mtimeMs: number;
   /** The section as JSON text, or null when it is absent. */
@@ -61,7 +67,9 @@ export function readRemoteSettings(env: NodeJS.ProcessEnv = process.env): Remote
   const path = configPath(env);
   const mtimeMs = mtimeOf(path);
   const root = readRoot(path);
-  return { path, mtimeMs, section: (name) => sectionText(root, name) };
+  // mtime 0 means no file, which is a fresh install and gets the defaults.
+  const malformed = root === null && mtimeMs !== 0;
+  return { path, mtimeMs, malformed, section: (name) => sectionText(root, name) };
 }
 
 /**

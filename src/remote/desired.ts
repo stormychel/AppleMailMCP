@@ -72,7 +72,10 @@ export function parseDesired(text: string | null, env: NodeJS.ProcessEnv = {}): 
   return out;
 }
 
+export const NO_SOURCES: Desired = { mail: false, cal: false, reminders: false, msg: false, notes: false };
+
 export function readDesired(settings: RemoteSettings, env: NodeJS.ProcessEnv = process.env): Desired {
+  if (settings.malformed) return { ...NO_SOURCES };
   return parseDesired(settings.section("sources"), env);
 }
 

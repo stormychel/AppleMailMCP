@@ -14,7 +14,7 @@
 //  turns them on. The local "switches" never apply here.
 //
 
-import { chmodSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -310,7 +310,9 @@ async function main(): Promise<void> {
       }
     }
 
-    lastMtime = readRemoteSettings().mtimeMs;
+    // The snapshot just applied, not a fresh read: an edit made while backends were
+    // starting or stopping must still look new on the next tick.
+    lastMtime = mtime;
     writeStatus(desired);
   }
 
@@ -441,7 +443,18 @@ function writeAppend(path: string, line: string): void {
   chmodSync(path, 0o600);
 }
 
-const entry = basename(process.argv[1] ?? "");
+// Through realpath, so a symlinked bin (npm's applemail-remote-mcp) still starts it.
+function entryName(): string {
+  const arg = process.argv[1];
+  if (!arg) return "";
+  try {
+    return basename(realpathSync(arg));
+  } catch {
+    return basename(arg);
+  }
+}
+
+const entry = entryName();
 if (entry === "remote-server.ts" || entry === "remote-server.js") {
   main().catch((err) => {
     const code =

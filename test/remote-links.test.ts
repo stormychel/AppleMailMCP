@@ -357,13 +357,11 @@ test("mail.get_links forwards an integer id when get_message expects one", async
       inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
     },
   ];
-  const writes = { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true };
   const callWith = async (messageId: unknown) => {
     const seen: { args?: Record<string, unknown> } = {};
     const result = (await routeCall({
       name: "mail.get_links",
       args: { messageId },
-      writes,
       links: links({ mail: true }),
       exposed,
       clients: new Map<string, ToolClient>([

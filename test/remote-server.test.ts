@@ -8,11 +8,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { readDesired } from "../src/remote/desired.ts";
 import { patchRemoteSection, readRemoteSettings, sectionText } from "../src/remote/settings.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -82,6 +83,22 @@ test("a config file that is not a JSON object is refused, not overwritten", () =
   }
 });
 
+test("a config file that exists but does not parse turns every remote source off; a missing one gets the defaults", () => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-settings-"));
+  const path = join(dir, "config.json");
+  try {
+    const missing = readRemoteSettings({ APPLEMAIL_CONFIG: path });
+    assert.equal(missing.malformed, false);
+    assert.equal(readDesired(missing, {}).mail, true);
+    writeFileSync(path, '{"switches": {"APPLEMAIL_ENABLE_WRITE": true},');
+    const broken = readRemoteSettings({ APPLEMAIL_CONFIG: path });
+    assert.equal(broken.malformed, true);
+    assert.deepEqual(Object.values(readDesired(broken, {})), [false, false, false, false, false]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the remote server answers 404 without the secrets and lists only read tools, whatever the local switches say", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "remote-home-"));
   const config = join(home, "config.json");
@@ -99,7 +116,10 @@ test("the remote server answers 404 without the secrets and lists only read tool
     child?.kill("SIGTERM");
     rmSync(home, { recursive: true, force: true });
   });
-  child = spawn(process.execPath, ["src/remote-server.ts"], {
+  // Started through a symlink, as npm's applemail-remote-mcp bin would be.
+  const link = join(home, "applemail-remote-mcp");
+  symlinkSync(join(process.cwd(), "src/remote-server.ts"), link);
+  child = spawn(process.execPath, [link], {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: home,
