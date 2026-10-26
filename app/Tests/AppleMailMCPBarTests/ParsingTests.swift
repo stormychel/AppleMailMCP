@@ -345,4 +345,21 @@ import Testing
         #expect(report.backends.first?.mode == "write")
         #expect(RemoteReport.parse(Data("not json".utf8)) == nil)
     }
+
+    @Test func needsBothSecretsBeforeInstall() throws {
+        func report(_ extra: String) throws -> RemoteReport {
+            let json = """
+            {"gateway":"down","killSwitch":false,"exposeDesired":"off","exposeActual":"unknown","tailscale":"stopped",
+             "launchAgentGateway":false,"launchAgentExpose":false,"backends":[]\(extra)}
+            """
+            return try #require(RemoteReport.parse(Data(json.utf8)))
+        }
+        // A token alone is not enough, and a missing DNS name (no URL) is not a missing secret.
+        #expect(try report(#","tokenInKeychain":true,"secretPathSet":false"#).hasSecrets == false)
+        #expect(try report(#","tokenInKeychain":true,"secretPathSet":true"#).hasSecrets)
+        #expect(try report(#","tokenInKeychain":false,"secretPathSet":true"#).hasSecrets == false)
+        // An older script has no secretPathSet: a URL stands in for it.
+        #expect(try report(#","tokenInKeychain":true,"publicUrl":"https://m.ts.net/s/mcp""#).hasSecrets)
+        #expect(try report(#","tokenInKeychain":true"#).hasSecrets == false)
+    }
 }

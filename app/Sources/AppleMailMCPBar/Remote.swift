@@ -89,6 +89,7 @@ struct RemoteReport: Decodable, Equatable, Sendable {
     var exposeActual: String
     var tailscale: String
     var publicUrl: String?
+    var secretPathSet: Bool?
     var tokenInKeychain: Bool
     var launchAgentGateway: Bool
     var launchAgentExpose: Bool
@@ -100,6 +101,9 @@ struct RemoteReport: Decodable, Equatable, Sendable {
 
     var up: Bool { gateway == "up" }
     var installed: Bool { launchAgentGateway }
+    /// An older script reports no secretPathSet; a URL implies one.
+    var hasSecretPath: Bool { secretPathSet ?? (publicUrl != nil) }
+    var hasSecrets: Bool { tokenInKeychain && hasSecretPath }
 
     static func parse(_ data: Data) -> RemoteReport? {
         try? JSONDecoder().decode(RemoteReport.self, from: data)
@@ -128,16 +132,37 @@ enum RemoteScript {
 
     static var available: Bool { FileManager.default.isExecutableFile(atPath: url.path) }
 
-    static func run(_ arguments: [String]) -> RemoteResult {
+    /// Output goes to files, not pipes, whose EOF a lingering child could withhold; stdin is
+    /// closed; and a run past the limit is stopped, as Registrations.runReporting does, so a
+    /// stuck script cannot wedge the section. Status calls `tailscale` and `security`, so the
+    /// limit is generous.
+    static func run(_ arguments: [String], limit: TimeInterval = 45) -> RemoteResult {
         guard available else {
             return RemoteResult(stdout: "", stderr: "", code: 127, launchError: "These servers have no remote mode yet. Update them first.")
+        }
+        let temp = FileManager.default.temporaryDirectory
+        let outURL = temp.appending(path: "applemailmcp-remote-\(UUID().uuidString).out")
+        let errURL = temp.appending(path: "applemailmcp-remote-\(UUID().uuidString).err")
+        defer {
+            try? FileManager.default.removeItem(at: outURL)
+            try? FileManager.default.removeItem(at: errURL)
+        }
+        guard FileManager.default.createFile(atPath: outURL.path, contents: nil),
+              FileManager.default.createFile(atPath: errURL.path, contents: nil),
+              let out = try? FileHandle(forWritingTo: outURL),
+              let err = try? FileHandle(forWritingTo: errURL)
+        else {
+            return RemoteResult(stdout: "", stderr: "", code: 127, launchError: "Could not create a temporary file for applemail-remote.")
+        }
+        defer {
+            try? out.close()
+            try? err.close()
         }
         let process = Process()
         process.executableURL = url
         process.arguments = arguments
         process.currentDirectoryURL = Paths.current
-        let out = Pipe()
-        let err = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = out
         process.standardError = err
         do {
@@ -145,13 +170,21 @@ enum RemoteScript {
         } catch {
             return RemoteResult(stdout: "", stderr: "", code: 127, launchError: "Could not start applemail-remote.")
         }
-        // Read before waiting, so a full pipe cannot stall the script.
-        let stdout = out.fileHandleForReading.readDataToEndOfFile()
-        let stderr = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        let deadline = Date().addingTimeInterval(limit)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            process.terminate()
+            let grace = Date().addingTimeInterval(2)
+            while process.isRunning && Date() < grace { Thread.sleep(forTimeInterval: 0.1) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+            return RemoteResult(stdout: "", stderr: "", code: 124, launchError: "applemail-remote \(arguments.first ?? "") took too long and was stopped.")
+        }
         return RemoteResult(
-            stdout: String(decoding: stdout, as: UTF8.self),
-            stderr: String(decoding: stderr, as: UTF8.self),
+            stdout: (try? String(contentsOf: outURL, encoding: .utf8)) ?? "",
+            stderr: (try? String(contentsOf: errURL, encoding: .utf8)) ?? "",
             code: process.terminationStatus
         )
     }
@@ -182,11 +215,17 @@ final class RemoteModel {
     var report: RemoteReport?
     var problem: String?
     var busy = false
+    /// Counts finished status reads, so a field holding a rejected edit can put the stored value back.
+    var refreshes = 0
     /// Whether GrokBotMCP's gateway is still installed here, so the panel can offer the import.
     var grokBotInstalled = false
 
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var refreshAgain = false
+    /// Commands run one after another: each is a read-modify-write of the config file, and two
+    /// at once could lose one of the changes.
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var pending = 0
 
     var available: Bool { RemoteScript.available }
 
@@ -212,6 +251,7 @@ final class RemoteModel {
                 } else if let failure = result.failureText {
                     self.problem = failure
                 }
+                self.refreshes += 1
                 if self.refreshAgain {
                     self.refreshAgain = false
                     self.refresh()
@@ -220,16 +260,25 @@ final class RemoteModel {
         }
     }
 
-    /// Runs one command, then refreshes. A failure is shown until the next one succeeds.
+    /// Runs one command after any still queued, then refreshes. A failure is shown until the
+    /// next command succeeds.
     func run(_ arguments: [String], done: String? = nil) {
+        enqueue {
+            let failure = await Task.detached { RemoteScript.run(arguments).failureText }.value
+            self.problem = failure ?? done
+        }
+    }
+
+    private func enqueue(_ work: @escaping @MainActor () async -> Void) {
+        pending += 1
         busy = true
-        Task.detached {
-            let result = RemoteScript.run(arguments)
-            await MainActor.run {
-                self.busy = false
-                self.problem = result.failureText ?? done
-                self.refresh()
-            }
+        let previous = queue
+        queue = Task { @MainActor in
+            await previous?.value
+            await work()
+            self.pending -= 1
+            self.busy = self.pending > 0
+            self.refresh()
         }
     }
 
@@ -247,22 +296,23 @@ final class RemoteModel {
     func uninstall() { run(["uninstall"]) }
     func importGrokBot() { run(["import-grokbot"], done: "Imported GrokBotMCP's settings and stopped its gateway. Install to start the remote server.") }
     func createSecrets() {
-        busy = true
-        Task.detached {
+        enqueue {
             // Each only when missing: a new secret path or token breaks every client already set up.
-            var failure: String?
-            if RemoteKeychain.read(account: "secret-path") == nil {
-                failure = RemoteScript.run(["secret", "rotate"]).failureText
-            }
-            if failure == nil, RemoteKeychain.read(account: "bearer") == nil {
-                failure = RemoteScript.run(["token", "rotate"]).failureText
-            }
-            let outcome = failure
-            await MainActor.run {
-                self.busy = false
-                self.problem = outcome ?? "Secret path and token created. The token is on the clipboard."
-                self.refresh()
-            }
+            let outcome: String = await Task.detached {
+                var made: [String] = []
+                if RemoteKeychain.read(account: "secret-path") == nil {
+                    if let failure = RemoteScript.run(["secret", "rotate"]).failureText { return failure }
+                    made.append("a secret path")
+                }
+                if RemoteKeychain.read(account: "bearer") == nil {
+                    if let failure = RemoteScript.run(["token", "rotate"]).failureText { return failure }
+                    made.append("a token, copied to the clipboard")
+                }
+                return made.isEmpty
+                    ? "Both secrets were already in the Keychain; nothing changed."
+                    : "Created \(made.joined(separator: " and "))."
+            }.value
+            self.problem = outcome
         }
     }
 

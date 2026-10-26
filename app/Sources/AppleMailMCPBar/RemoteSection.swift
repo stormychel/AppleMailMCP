@@ -69,7 +69,8 @@ struct RemoteSection: View {
         switch report.exposeActual {
         case "funnel": return "public (Funnel)"
         case "serve": return "tailnet only"
-        default: return "running, not exposed"
+        case "off": return "running, not exposed"
+        default: return "running, exposure unknown"
         }
     }
 
@@ -111,13 +112,13 @@ struct RemoteSection: View {
             if remote.grokBotInstalled {
                 Button("Import from GrokBotMCP") { remote.importGrokBot() }
                     .help("Copy GrokBotMCP's toggles, token and secret path, so the URL stays the same, and stop its gateway.")
-            } else if !report.tokenInKeychain || report.publicUrl == nil {
+            } else if !report.hasSecrets {
                 Button("Create secrets") { remote.createSecrets() }
                     .help("A new secret path and bearer token in the login Keychain. The token is copied.")
             }
             Button("Install") { remote.install() }
                 .buttonStyle(.borderedProminent)
-                .disabled(remote.grokBotInstalled || !report.tokenInKeychain)
+                .disabled(remote.grokBotInstalled || !report.hasSecrets)
                 .help("Install the LaunchAgents that keep the remote server running while you are logged in.")
         }
         .controlSize(.small)
@@ -214,14 +215,14 @@ struct RemoteSection: View {
                 pill: ("No undo", .red),
                 isOn: Binding(get: { writes.cal }, set: { remote.setWrite("cal", $0) })
             )
-            AllowlistField(placeholder: "Calendars (empty = all)", current: writes.calendars) { remote.setWriteAllowlist("cal", $0) }
+            AllowlistField(placeholder: "Calendars (empty = all)", current: writes.calendars, refreshes: remote.refreshes) { remote.setWriteAllowlist("cal", $0) }
             RemoteToggle(
                 title: "Reminders",
                 detail: writes.listsValid ? "Create, change, complete, delete reminders" : "Allowlist invalid, so writes are hidden",
                 pill: ("No undo", .red),
                 isOn: Binding(get: { writes.reminders }, set: { remote.setWrite("reminders", $0) })
             )
-            AllowlistField(placeholder: "Lists (empty = all)", current: writes.lists) { remote.setWriteAllowlist("reminders", $0) }
+            AllowlistField(placeholder: "Lists (empty = all)", current: writes.lists, refreshes: remote.refreshes) { remote.setWriteAllowlist("reminders", $0) }
             if (writes.cal || writes.reminders) && report.eventkitHelper == false {
                 Label("The EventKit helper is not built, so Calendar and Reminders writes will fail.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -241,13 +242,13 @@ struct RemoteSection: View {
                 detail: links.mailAllowValid ? "URLs in mail reach the client; nothing opens them" : "Allowlist invalid, so links stay stripped",
                 isOn: Binding(get: { links.mail }, set: { remote.setLinks("mail", $0) })
             )
-            AllowlistField(placeholder: "Senders or domains (empty = all)", current: links.mailAllow) { remote.setLinkAllowlist("mail", $0) }
+            AllowlistField(placeholder: "Senders or domains (empty = all)", current: links.mailAllow, refreshes: remote.refreshes) { remote.setLinkAllowlist("mail", $0) }
             RemoteToggle(
                 title: "Messages links",
                 detail: links.msgAllowValid ? "Messages can carry SMS login codes" : "Allowlist invalid, so links stay stripped",
                 isOn: Binding(get: { links.msg }, set: { remote.setLinks("messages", $0) })
             )
-            AllowlistField(placeholder: "Senders or domains (empty = all)", current: links.msgAllow) { remote.setLinkAllowlist("messages", $0) }
+            AllowlistField(placeholder: "Senders or domains (empty = all)", current: links.msgAllow, refreshes: remote.refreshes) { remote.setLinkAllowlist("messages", $0) }
         }
     }
 }
@@ -265,7 +266,7 @@ private struct RemoteToggle: View {
                     Text(title).font(.callout)
                     if let pill { Pill(text: pill.0, color: pill.1) }
                 }
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 6)
             Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.mini)
@@ -273,10 +274,12 @@ private struct RemoteToggle: View {
     }
 }
 
-/// A comma-separated allowlist, saved on Return. A rejected list leaves the stored one as it was.
+/// A comma-separated allowlist, saved on Return. A rejected list leaves the stored one as it
+/// was, and the field shows the stored one again once the next status read lands.
 private struct AllowlistField: View {
     let placeholder: String
     let current: [String]
+    var refreshes = 0
     let save: (String) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -287,10 +290,13 @@ private struct AllowlistField: View {
             .font(.caption)
             .controlSize(.small)
             .focused($focused)
-            .onSubmit { save(text) }
+            .onSubmit {
+                save(text)
+                focused = false
+            }
             .onAppear { text = current.joined(separator: ", ") }
-            .onChange(of: current) { _, value in
-                if !focused { text = value.joined(separator: ", ") }
+            .onChange(of: refreshes) { _, _ in
+                if !focused { text = current.joined(separator: ", ") }
             }
     }
 }
