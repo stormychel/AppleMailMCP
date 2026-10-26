@@ -94,6 +94,18 @@ test("write toggles default off and the environment cannot enable them", () => {
   assert.equal(parseWrites('{"cal": true}').reminders, false);
   assert.equal(parseWrites('{"cal": "yes"}').cal, false);
   assert.deepEqual(listWriteTools(DEFAULT_WRITES), []);
+  // The local switches and any write-looking variable change nothing: only the remote settings count.
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, { APPLECAL_ENABLE_WRITE: "1", APPLEREM_ENABLE_WRITE: "1", APPLEMAIL_REMOTE_WRITE_CAL: "1" });
+    assert.deepEqual(parseWrites(null), { ...DEFAULT_WRITES, calendars: [], lists: [] });
+    assert.deepEqual(listWriteTools(parseWrites("{}")), []);
+  } finally {
+    for (const key of ["APPLECAL_ENABLE_WRITE", "APPLEREM_ENABLE_WRITE", "APPLEMAIL_REMOTE_WRITE_CAL"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
 });
 
 test("a corrupt allowlist fails closed and hides that source", () => {
@@ -103,6 +115,16 @@ test("a corrupt allowlist fails closed and hides that source", () => {
   assert.equal(parsed.listsValid, true);
   const names = listWriteTools(parsed).map((tool) => tool.name);
   assert.deepEqual(names, ["reminders.create_reminder", "reminders.update_reminder", "reminders.delete_reminder"]);
+});
+
+test("a call to a hidden write tool is refused before EventKit, and audited as allowlist_invalid or toggle_off", async () => {
+  const events: Record<string, unknown>[] = [];
+  const corrupt = parseWrites('{"cal": true, "calendars": "Home"}');
+  const refused = (await dispatchWrite(corrupt, neverCalled(), "cal.create_event", { title: "x", start: "2026-11-01" }, (event) => events.push(event), () => [])) as { isError?: boolean };
+  assert.equal(refused.isError, true);
+  const off = (await dispatchWrite(DEFAULT_WRITES, neverCalled(), "reminders.create_reminder", { title: "x" }, (event) => events.push(event), () => [])) as { isError?: boolean };
+  assert.equal(off.isError, true);
+  assert.deepEqual(events.filter((event) => event.event === "write_denied").map((event) => event.reason), ["allowlist_invalid", "toggle_off"]);
 });
 
 test("the writes section round-trips and mail cannot be given a write switch", () => {
@@ -509,7 +531,7 @@ test("a TCC denial from EventKit is returned and audited", async () => {
     ok: false,
     error: "tcc_denied",
     message:
-      "Calendars access was denied by macOS privacy (TCC). Open System Settings → Privacy & Security → Calendars and allow Full Access for grokbot-eventkit.",
+      "Calendars access was denied by macOS privacy (TCC). Open System Settings → Privacy & Security → Calendars and allow Full Access for applemail-eventkit.",
   });
   const result = await dispatchWrite(
     writes({ cal: true }),

@@ -344,7 +344,7 @@ function deny(message: string): { error: string } {
 
 function gateCalendar(config: WriteConfig): { error: string } | null {
   if (!config.calendarsValid) {
-    return deny("Calendar write is off because the calendar allowlist in writes.json is invalid.");
+    return deny("Calendar write is off because the calendar allowlist in the remote settings is invalid.");
   }
   if (!config.cal) {
     return deny("Remote Calendar write is off. Turn it on in the AppleMailMCP menu, or run applemail-remote write cal on.");
@@ -354,7 +354,7 @@ function gateCalendar(config: WriteConfig): { error: string } | null {
 
 function gateReminders(config: WriteConfig): { error: string } | null {
   if (!config.listsValid) {
-    return deny("Reminders write is off because the list allowlist in writes.json is invalid.");
+    return deny("Reminders write is off because the list allowlist in the remote settings is invalid.");
   }
   if (!config.reminders) {
     return deny("Remote Reminders write is off. Turn it on in the AppleMailMCP menu, or run applemail-remote write reminders on.");
@@ -782,7 +782,7 @@ export async function dispatchWrite(
       event: "write_denied",
       backend,
       tool,
-      reason: built.error.startsWith("Calendar write is off") || built.error.startsWith("Reminders write is off")
+      reason: /^(Remote )?(Calendar|Reminders) write is off/.test(built.error)
         ? built.error.includes("invalid")
           ? "allowlist_invalid"
           : "toggle_off"

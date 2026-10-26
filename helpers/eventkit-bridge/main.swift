@@ -104,8 +104,8 @@ func tccMessage(_ entity: EKEntityType) -> String {
     let pane = entity == .event ? "Calendars" : "Reminders"
     return """
     \(pane) access was denied by macOS privacy (TCC). Open System Settings → Privacy & Security → \(pane) \
-    and allow Full Access for grokbot-eventkit. If the prompt named node instead, allow Full Access for the \
-    node binary that runs the gateway (/opt/homebrew/bin/node). Write-only access is not enough. Rebuilding \
+    and allow Full Access for applemail-eventkit. If the prompt named node instead, allow Full Access for the \
+    node binary that runs the remote server. Write-only access is not enough. Rebuilding \
     the helper changes its code signature, and macOS asks again.
     """
 }
