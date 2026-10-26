@@ -8,7 +8,7 @@
 //
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -236,10 +236,19 @@ function runJson(bin: string, args: string[]): unknown | null {
   }
 }
 
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveTailscale(): string | null {
   const fromEnv = process.env.APPLEMAIL_REMOTE_TAILSCALE_BIN;
   // Set, it is the only candidate, as in scripts/applemail-remote.
-  if (fromEnv) return existsSync(fromEnv) ? fromEnv : null;
+  if (fromEnv) return isExecutable(fromEnv) ? fromEnv : null;
   const candidates = [
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",

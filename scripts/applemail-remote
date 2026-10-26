@@ -245,7 +245,7 @@ apply_serve() {
   if ! expose_matches serve; then
     run_tailscale funnel reset >/dev/null 2>&1 || true
     run_tailscale serve reset >/dev/null 2>&1 || true
-    run_tailscale serve --bg --yes "http://127.0.0.1:${PORT}"
+    run_tailscale serve --bg --yes "http://127.0.0.1:${PORT}" || return 1
   fi
   echo "expose: serve (tailnet only)"
 }
@@ -256,7 +256,7 @@ apply_funnel() {
   if ! expose_matches funnel; then
     run_tailscale serve reset >/dev/null 2>&1 || true
     run_tailscale funnel reset >/dev/null 2>&1 || true
-    run_tailscale funnel --bg --yes "http://127.0.0.1:${PORT}"
+    run_tailscale funnel --bg --yes "http://127.0.0.1:${PORT}" || return 1
   fi
   echo "expose: funnel (public HTTPS)"
 }
@@ -371,8 +371,12 @@ import_grokbot() {
   if [ -n "$from" ] && [ -f "$from/.env" ]; then
     secret="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?GROKBOT_SECRET_PATH[[:space:]]*=[[:space:]]*["'\'']?([A-Za-z0-9_-]+)["'\'']?[[:space:]]*(#.*)?$/\2/p' "$from/.env" | tail -1)"
   fi
-  if [ -z "$token" ] || [ "${#token}" -lt 16 ] || [ "${#token}" -gt 512 ]; then
+  if [ -z "$token" ] || [ "${#token}" -lt 16 ]; then
     echo "no GrokBotMCP token under Keychain service grokbotmcp (unlock the login keychain at the Mac). Nothing changed." >&2
+    exit 2
+  fi
+  if [ "${#token}" -gt 512 ]; then
+    echo "GrokBotMCP's token is longer than 512 characters, which the remote server refuses. Nothing changed." >&2
     exit 2
   fi
   if [ -z "$secret" ] || ! secret_valid "$secret"; then

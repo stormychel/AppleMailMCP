@@ -220,8 +220,13 @@ test("uninstall and expose off finish when tailscale is missing", () => {
     mkdirSync(agents, { recursive: true });
     const plist = join(agents, "com.stormychel.applemailmcp.remote.plist");
     writeFileSync(plist, "<plist/>");
+    // A launchctl that does nothing, first on PATH: the real one would boot out this
+    // user's live remote agents, whatever HOME says.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "launchctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const env = {
-      PATH: process.env.PATH ?? "",
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
       HOME: dir,
       APPLEMAIL_CONFIG: path,
       APPLEMAIL_REMOTE_STATE_DIR: join(dir, "state"),
