@@ -625,7 +625,7 @@ Claude Code and Claude Desktop then read the same file, instead of each registra
 
 For development, point a project-scoped registration at the working tree instead — the repo ships a `.mcp.json` for exactly that, so running `claude` from inside this directory uses live source while the user-scoped registration stays on the deployed copy.
 
-**Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing here. Remote mode's LaunchAgent is the exception, see [Remote mode](#remote-mode). Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
+**Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing here. Claude Desktop (below) and remote mode's LaunchAgent (see [Remote mode](#remote-mode)) are the exceptions. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
 
 ### Claude Desktop
 
@@ -664,7 +664,7 @@ These are stdio servers, so **there is no URL to give it**. Settings → Connect
 Then quit Desktop fully (Cmd+Q) and reopen it; the servers appear under Connectors as type *Desktop*. Three things differ from the Claude Code registration:
 
 - **Absolute paths throughout.** A GUI app does not inherit the shell's `PATH`, so a bare `node` is not found, and `~` is not expanded in `args`.
-- **Full Disk Access goes to `node`, not to Claude Desktop.** This is the one case where the rule below is reversed. Desktop starts each server through its own `Contents/Helpers/disclaimer` wrapper, which gives up the app's TCC responsibility for the child, so the grant Claude holds is not inherited and `node` is judged on its own. Switch on `node` in System Settings → Privacy & Security → Full Disk Access (it is listed by its real path, `/opt/homebrew/Cellar/node/<version>/bin/node`, so a Homebrew upgrade of node needs the grant again). Until then every call fails with `EPERM` however Claude itself is set.
+- **Full Disk Access goes to `node`, not to Claude Desktop.** This is one of the two cases where the rule above is reversed; remote mode's LaunchAgent is the other. Desktop starts each server through its own `Contents/Helpers/disclaimer` wrapper, which gives up the app's TCC responsibility for the child, so the grant Claude holds is not inherited and `node` is judged on its own. Switch on `node` in System Settings → Privacy & Security → Full Disk Access (it is listed by its real path, `/opt/homebrew/Cellar/node/<version>/bin/node`, so a Homebrew upgrade of node needs the grant again). Until then every call fails with `EPERM` however Claude itself is set.
 - **The write switches are per client.** The `env` above is this client's own; setting `APPLEMAIL_ENABLE_WRITE=1` for Claude Code does nothing here, and the reverse. Mail stays read-only in Desktop until it is added to the `applemail` entry.
 
 Like Claude Code, Desktop should point at the deployed copy, not the working tree.
@@ -734,7 +734,7 @@ The remote server binds to loopback only, and Tailscale is how a client reaches 
 |---|---|
 | The client you connect (and anything signed into the same account) | Tool results after redaction, plus the writes you turned on. That is the point of running it. |
 | Anyone on the internet without both the secret path and the token | `404`. A wrong path and a wrong token get the same answer, and neither uses up the rate limit. |
-| Someone holding both secrets | The read tools, throttled. Writes only where you turned them on, within the allowlists. Credential links only where you turned links on. |
+| Someone holding both secrets | The read tools, throttled. Writes only where you turned them on: Calendar and Reminders within their allowlists, Mail writes wherever the toggle allows, with no allowlist. Credential links only where you turned links on. |
 | A person who can email or message you | Their text lands in front of the model. With a write toggle on, a prompt in that text can ask the model to use it. The allowlists, the audit log and the rate limit are the controls. Read [Untrusted content](#untrusted-content-what-read-only-does-not-protect) before turning any write on. |
 | Tailscale | Funnel's TLS terminates on this Mac, in `tailscaled`. The relays see only the encrypted stream. The plaintext request, token included, travels only over loopback. |
 | Another process running as you while the keychain is unlocked | Can read the token. The Keychain item does not replace locking the session. |
@@ -747,9 +747,9 @@ What is enforced:
   - Both live in the login Keychain (service `applemail-remote`, accounts `secret-path` and `bearer`). The server deletes them from its environment after reading, so neither the backends nor `ps e` see them.
 - **Limits:** 120 requests a minute with a burst of 20, 4 in flight, a 512 KiB body cap and a 60-second tool timeout. The timeout ends the wait, not always the work: the EventKit helper is killed, but a Mail write already handed to Mail.app can still complete after the client is told the call failed. One such case is the first one, waiting on the Automation prompt. Check the message before retrying.
 - **Kill switch:** the file `~/.applemail-remote-off`. It is checked after the token, so a probe still gets `404` while you get `503`.
-- **Audit log:** mode `0600`, in `~/.local/state/applemail/remote/audit.log`. Unknown keys, prompts, message bodies, tokens and URLs are dropped. A call records the tool and its argument names, never their values. A write also records its target id or ids, and a Calendar or Reminders write records its title, redacted and cut to 80 characters.
-- **Redaction** (`src/remote/redact.ts`): one-time codes, credential links (reset, magic, login and confirm links, or any URL carrying a long opaque token), IBANs and Luhn-valid card numbers. Plain URLs are not redacted. Mail's text has already lost HTML `href`s, so it carries only the URLs written out in the text.
-- **Links toggles** (Mail links, Messages links) switch credential-link redaction off for that source's message tools, which is their purpose. A reset or sign-in link from an allowed sender then reaches the client. With an empty allowlist that means every sender. Codes, IBANs and card numbers are still removed. Messages can carry SMS login links, so prefer a short allowlist there.
+- **Audit log:** mode `0600`, in `~/.local/state/applemail/remote/audit.log`. Unknown keys, prompts, message bodies, tokens and URLs are dropped. A call records the tool and its argument names, never their values. A write also records its target id or ids, and a Calendar or Reminders write records its title, redacted and cut to 80 characters, so a URL typed into a title can land there. A message tool with links on records the message ids whose links were exposed, never the links.
+- **Redaction** (`src/remote/redact.ts`): one-time codes, credential links (URLs naming a reset, password, magic, login, verify, confirm, auth, activate, invite, unsubscribe or session step, or carrying `key=`, `code=` or a long opaque token; the full pattern is `CREDENTIAL_LINK`), IBANs and Luhn-valid card numbers. Plain URLs are not redacted. Mail's text has already lost HTML `href`s, so it carries only the URLs written out in the text.
+- **Links toggles** (Mail links, Messages links) switch credential-link redaction off for that source's message tools, which is their purpose. An allowlist entry is a sender address or a domain. A domain matches the sender's domain or the link's host, subdomains included, so a credential link to an allowed host gets through whoever sent it. A non-empty allowlist also drops every other http(s) URL, plain ones included. An empty one lets every http(s) link through. Codes, IBANs and card numbers are still removed. Messages can carry SMS login links, so prefer a short allowlist there.
 
 What it does not fix: reading mail is the exfiltration half of the problem, and it is intentional. Redaction catches codes, reset links, IBANs and card numbers, not a sentence that happens to be sensitive. Full Disk Access on the `node` binary is broad. Funnel is a public URL: the path and the token are the gate, and both sit in the client's connector settings.
 
@@ -775,7 +775,7 @@ The app's **Remote** section does the same: **Create secrets** (makes only what 
 | `com.stormychel.applemailmcp.remote` | Runs `scripts/applemail-remote run`. KeepAlive, logs in `~/.local/state/applemail/remote/gateway.log`. |
 | `com.stormychel.applemailmcp.remote-expose` | At login and every 60 seconds, reapplies the saved exposure, so a reboot brings Funnel back. |
 
-`uninstall` turns the Tailscale exposure off before removing them. Every exposure change (`expose off`, `serve` or `funnel`, and the agent reapplying it) resets all of this Mac's Serve and Funnel entries, not only this port's, as GrokBotMCP did. Don't share Tailscale Serve or Funnel with another service on this Mac.
+`uninstall` turns the Tailscale exposure off before removing them. Whenever the saved exposure is not what Tailscale shows, applying it (`expose off`, `serve` or `funnel`, or the expose agent's minutely check) resets all of this Mac's Serve and Funnel entries, not only this port's, as GrokBotMCP did. Another service's Serve entry counts as a mismatch. Don't share Tailscale Serve or Funnel with another service on this Mac.
 
 Both run only in a logged-in GUI session, which is what unlocks the Keychain. They point at `~/.local/share/applemail/current`, and `deploy.sh` restarts the server after a deploy or a rollback when its agent is loaded.
 
@@ -816,7 +816,7 @@ scripts/applemail-remote write reminders on           # create, update, complete
 scripts/applemail-remote write allow cal "Home,Work"  # empty string: every calendar
 scripts/applemail-remote links mail on                # keep URLs in mail results, and list mail.get_links
 scripts/applemail-remote links allow mail "booking.example,desk@hotel.example"
-scripts/applemail-remote links messages on            # applies while Messages read is on; SMS login links included"
+scripts/applemail-remote links messages on            # applies while Messages read is on; SMS login links included
 scripts/applemail-remote hide-deleted off             # include Trash and Bin in search and threads
 scripts/applemail-remote off                          # kill switch; `on` clears it
 scripts/applemail-remote status                       # or --json, which the app reads
@@ -891,7 +891,7 @@ That is a frame, not a guarantee: a model can still be talked into things. The r
 
 The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Message-ID check were designed against accidental damage — a stale id, a mistyped call — not against a model that has just been instructed by an email it read. Before a send, reply or delete verb is added (#64), that threat model has to be written down first: a verb that can move content off the machine turns an injection problem into an outbound one. Messages, Calendar invitations and Reminders shared by others carry the same kind of text and are not framed yet.
 
-**Remote mode widens this.** The client on the other end is a model you do not run, often with web access, and whatever it reads it can send on. Every remote write toggle hands that model a verb that untrusted text can ask it to use: moving or trashing mail, changing calendars and reminders, opening a draft. The allowlists, the audit log and the rate limit bound it; they do not prevent it. Turn on only the writes you need, keep allowlists short, and read the audit log.
+**Remote mode widens this.** The client on the other end is a model you do not run, often with web access, and whatever it reads it can send on. Every remote write toggle hands that model a verb that untrusted text can ask it to use: moving or trashing mail, changing calendars and reminders, opening a draft. The Calendar and Reminders allowlists, the audit log and the rate limit bound it; they do not prevent it. Mail writes have no allowlist: the toggle is the whole control. Turn on only the writes you need, keep allowlists short, and read the audit log.
 
 ## Known limitations
 
@@ -905,7 +905,7 @@ The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Me
 - **`create_event` works to the minute.** A start carrying non-zero seconds is refused rather than quietly rounded.
 - **Reminders: hashtags, recurrence rules and alarms are not surfaced.** They live in `ZREMCDOBJECT` behind numbered Core Data columns (`ZREMINDER3`, `ZREMINDER4`, …) whose names depend on the model version, and mapping them needs its own verification.
 - **Reminders list folders are not reported.** Groups are excluded from `list_reminder_lists`, and a list's parent folder is not named, since no folder exists on the development store to verify the column against.
-- **Reminders can only be created locally, not completed, edited or deleted.** Remote mode's EventKit tools can do all three. Those change existing data and are a separate change. Creating needs an iCloud list, since the local-only accounts are not visible to AppleScript.
+- **Reminders can only be created locally, not completed, edited or deleted.** Locally those change existing data and are a separate change; remote mode's EventKit tools already do all three. Creating needs an iCloud list, since the local-only accounts are not visible to AppleScript.
 - **A Messages text search cannot use an index.** Matching happens after decoding `attributedBody`, so a text query scans (newest-first, early exit on the limit, ceiling 60,000 rows). `scanned`, `scanTruncated` and `exhausted` are reported on every call so a zero result is never mistaken for an exhausted archive.
 - **Only the message string is decoded from `attributedBody`**, not its attribute runs — so mentions, link previews and formatting ranges are not surfaced. `payload_data` (rich links, app messages) is not parsed at all.
 - **A fractional `message.date` would break paging rather than page wrongly.** The cursor carries the column verbatim and rejects a non-integer on the way back in. SQLite's INTEGER affinity means no value imagent writes can be one.
