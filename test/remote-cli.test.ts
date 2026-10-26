@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,6 +37,12 @@ test("backend toggles write every source, keep the local switches, and refuse an
     assert.deepEqual(root.remote.sources, { ...DEFAULT_DESIRED, msg: true, cal: false });
     assert.equal(readDesired(readRemoteSettings(env), {}).msg, true);
     assert.throws(() => backendCommand(["photos", "on"], env), /unknown backend/);
+    // A shell override applies only where the server runs; a toggle never writes it into the file.
+    backendCommand(["notes", "off"], { ...env, APPLEMAIL_REMOTE_ENABLE_MSG: "0", APPLEMAIL_REMOTE_ENABLE_MAIL: "0" });
+    const sources = JSON.parse(readFileSync(path, "utf8")).remote.sources;
+    assert.equal(sources.msg, true);
+    assert.equal(sources.mail, true);
+    assert.equal(sources.notes, false);
     assert.throws(() => backendCommand(["mail", "maybe"], env), /usage/);
   } finally {
     done();
@@ -193,6 +199,12 @@ test("the shell script prints its usage and hands settings commands to the CLI",
     const write = spawnSync("scripts/applemail-remote", ["write", "mail", "on"], { env, encoding: "utf8" });
     assert.equal(write.status, 0, write.stderr);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).remote.writes.mail, true);
+    // Through a symlink, as npm's bin link runs it: the script still finds the CLI beside it.
+    const link = join(dir, "applemail-remote");
+    symlinkSync(join(process.cwd(), "scripts/applemail-remote"), link);
+    const linked = spawnSync(link, ["write", "compose", "on"], { env, encoding: "utf8" });
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.equal(JSON.parse(readFileSync(path, "utf8")).remote.writes.compose, true);
     const bad = spawnSync("scripts/applemail-remote", ["write", "messages", "on"], { env, encoding: "utf8" });
     assert.notEqual(bad.status, 0);
     assert.match(bad.stderr, /Messages stays read-only/);

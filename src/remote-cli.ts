@@ -50,8 +50,10 @@ export function backendCommand(argv: readonly string[], env: Env = process.env):
   const name = argv[0] ?? "";
   const enabled = onOff(argv[1], usage);
   if (!canonicalBackend(name)) throw new Error(`unknown backend "${name}" (expected mail, cal, reminders, msg, notes)`);
-  // Start from what is in effect now, so the first toggle writes every source rather than one.
-  const current = readDesired(readRemoteSettings(env), env);
+  // Start from the stored section and the built-in defaults, never from this shell's
+  // APPLEMAIL_REMOTE_ENABLE_* variables: those apply only where the server runs, and
+  // writing them here would turn a one-off override into permanent policy.
+  const current = readDesired(readRemoteSettings(env), {});
   const next = setBackend(current, name, enabled);
   return patchRemoteSection("sources", { ...DEFAULT_DESIRED }, (raw) => Object.assign(raw, next), env);
 }

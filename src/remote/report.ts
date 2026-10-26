@@ -52,6 +52,7 @@ export type Report = {
   funnel: boolean;
   serve: boolean;
   publicUrl: string | null;
+  secretPathSet: boolean;
   tokenInKeychain: boolean;
   rateLimitRpm: number;
   rateLimitBurst: number;
@@ -118,6 +119,7 @@ export function buildReport(input: ReportInput): Report {
     funnel: exposeActual === "funnel",
     serve: exposeActual === "serve" || exposeActual === "funnel",
     publicUrl,
+    secretPathSet: secretIsStrong(input.secretPath),
     tokenInKeychain: input.tokenPresent,
     rateLimitRpm: runtime?.rateLimitRpm ?? input.rateLimitRpm,
     rateLimitBurst: runtime?.rateLimitBurst ?? input.rateLimitBurst,
@@ -321,7 +323,8 @@ export function formatDoctor(report: Report, scripts: Record<BackendKey, boolean
     formatHuman(report),
     "",
     "checks:",
-    `  secret path: ${report.publicUrl ? "set" : "missing or too short"}`,
+    `  secret path: ${report.secretPathSet ? "set" : "missing or too short"}`,
+    `  tailscale DNS name: ${report.dnsName ?? "unknown (MagicDNS and HTTPS certificates must be on)"}`,
     `  token: ${report.tokenInKeychain ? "present" : "MISSING — Funnel must stay off"}`,
     `  tailscale: ${report.tailscale}`,
   ];
