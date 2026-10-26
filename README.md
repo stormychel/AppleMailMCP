@@ -765,7 +765,7 @@ scripts/applemail-remote url                # the MCP URL to give the client
 scripts/applemail-remote doctor
 ```
 
-The app's **Remote** section does the same: **Create secrets**, **Install**, the exposure picker, **Copy URL** and **Copy token**. In the client, add a custom MCP connector with that URL, the header `Authorization: Bearer <token>`, and streamable HTTP. Serve-only cannot be reached from a client running in someone else's cloud, so those need Funnel.
+The app's **Remote** section does the same: **Create secrets** (makes only what is missing), **Install** (once both secrets exist), the exposure picker, **Copy URL** and **Copy token**. In the client, add a custom MCP connector with that URL, the header `Authorization: Bearer <token>`, and streamable HTTP. Serve-only cannot be reached from a client running in someone else's cloud, so those need Funnel.
 
 `install` writes two LaunchAgents:
 
@@ -773,6 +773,8 @@ The app's **Remote** section does the same: **Create secrets**, **Install**, the
 |---|---|
 | `com.stormychel.applemailmcp.remote` | Runs `scripts/applemail-remote run`. KeepAlive, logs in `~/.local/state/applemail/remote/gateway.log`. |
 | `com.stormychel.applemailmcp.remote-expose` | At login and every 60 seconds, reapplies the saved exposure, so a reboot brings Funnel back. |
+
+`uninstall` turns the Tailscale exposure off before removing them. `expose off` resets all of this Mac's Serve and Funnel entries, not only this port's, as GrokBotMCP did, so don't share Tailscale Serve with another service.
 
 Both run only in a logged-in GUI session, which is what unlocks the Keychain. They point at `~/.local/share/applemail/current`, and `deploy.sh` restarts the server after a deploy or a rollback when its agent is loaded.
 
@@ -789,12 +791,12 @@ scripts/applemail-remote import-grokbot     # or: import-grokbot <path to the Gr
 scripts/applemail-remote install
 ```
 
-The import:
+The import first looks for GrokBotMCP's token and secret path. If either is missing, it stops without changing anything and GrokBotMCP keeps running. Otherwise it backs up `config.json` to `config.json.before-grokbot-import`, then:
 
 1. Copies GrokBotMCP's `backends.json`, `writes.json`, `links.json` and `options.json` into the `remote` section, each as it stands.
 2. Copies the saved exposure mode.
 3. Copies the token from Keychain service `grokbotmcp`, and the secret path from that checkout's `.env`, so the URL and the token stay the same.
-4. Stops GrokBotMCP's LaunchAgents and renames their plists to `*.plist.disabled`. Renaming them back undoes this.
+4. Stops GrokBotMCP's LaunchAgents and renames their plists to `*.plist.disabled`, never overwriting an earlier one. Renaming them back undoes this.
 
 The app offers the same import as **Import from GrokBotMCP** while GrokBotMCP's agent is installed. If GrokBotMCP's `.env` set `GROKBOT_PORT`, set `APPLEMAIL_REMOTE_PORT` to match before `install`. After a working run, the GrokBotMCP checkout and its state in `~/.local/state/grokbotmcp` can go.
 
