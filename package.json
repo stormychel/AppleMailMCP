@@ -15,7 +15,8 @@
     "applerem-mcp": "./src/reminders-server.ts",
     "applenote": "./src/notes-cli.ts",
     "applenote-mcp": "./src/notes-server.ts",
-    "applemail-remote-mcp": "./src/remote-server.ts"
+    "applemail-remote-mcp": "./src/remote-server.ts",
+    "applemail-remote": "./scripts/applemail-remote"
   },
   "engines": {
     "node": "^24.12.0 || >=25.1.0"
