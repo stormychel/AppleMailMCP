@@ -94,6 +94,11 @@ test("write toggles default off and the environment cannot enable them", () => {
   assert.deepEqual(parseWrites(null), { ...DEFAULT_WRITES, calendars: [], lists: [] });
   assert.equal(parseWrites('{"cal": true}').cal, true);
   assert.equal(parseWrites('{"cal": true}').reminders, false);
+  // A writes section from before mail writes existed leaves them off.
+  assert.equal(parseWrites('{"cal": true}').mail, false);
+  assert.equal(parseWrites('{"cal": true}').compose, false);
+  assert.equal(parseWrites('{"mail": "yes", "compose": 1}').mail, false);
+  assert.equal(parseWrites('{"mail": "yes", "compose": 1}').compose, false);
   assert.equal(parseWrites('{"cal": "yes"}').cal, false);
   assert.deepEqual(listWriteTools(DEFAULT_WRITES), []);
   // The local switches and any write-looking variable change nothing: only the remote settings count.

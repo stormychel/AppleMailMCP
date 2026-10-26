@@ -38,6 +38,7 @@ const SAFE_KEYS = new Set([
   "mode",
   "count",
   "targetId",
+  "targetIds",
   "summary",
   "span",
   "messageIds",

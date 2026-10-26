@@ -96,6 +96,20 @@ async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   }
 }
 
+/** The message ids a mail write names: `id` for most tools, `ids` (up to 50) for move_to_trash. */
+function writeTargets(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const isId = (value: unknown): value is string | number =>
+    (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && value.length > 0);
+  const out: Record<string, unknown> = {};
+  if (isId(args?.id)) out.targetId = String(args.id).slice(0, 64);
+  if (Array.isArray(args?.ids)) {
+    const ids = args.ids.filter(isId).map((value) => String(value).slice(0, 64));
+    out.targetIds = ids;
+    out.count = ids.length;
+  }
+  return out;
+}
+
 export type DispatchOptions = {
   /** When omitted, deleted mail is hidden. Pass false to include it. */
   hideDeleted?: boolean;
@@ -130,14 +144,13 @@ export async function dispatchCall(
   }
 
   const started = Date.now();
-  const target = match.grant ? args?.id : undefined;
   audit({
     event: "call",
     backend: match.label,
     tool,
     argKeys: Object.keys(args ?? {}),
-    // A mail write names the message it touched, as Calendar and Reminders writes do. Never the arguments.
-    ...(typeof target === "number" || typeof target === "string" ? { targetId: String(target).slice(0, 64) } : {}),
+    // A mail write names the messages it touched, as Calendar and Reminders writes do. Never the other arguments.
+    ...(match.grant ? writeTargets(args) : {}),
   });
 
   const rawArgs = args ?? {};

@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AuditFn } from "../src/remote/audit.ts";
+import { sanitizeAudit, type AuditFn } from "../src/remote/audit.ts";
 import { dispatchCall, grantedTools, listQualified, type ToolClient } from "../src/remote/dispatch.ts";
 import { createFront } from "../src/remote/front.ts";
 import { Slots, TokenBucket } from "../src/remote/ratelimit.ts";
@@ -207,11 +207,16 @@ test("a mail write tool is listed with its own hints and audited with its target
   const events: Record<string, unknown>[] = [];
   const clients = new Map<string, ToolClient>([["mail", { callTool: async () => ({ content: [{ type: "text", text: "ok" }] }) }]]);
   await dispatchCall(exposed, clients, "mail.move_to_trash", { id: 42, dryRun: true }, (event) => events.push(event), 1000);
+  await dispatchCall(exposed, clients, "mail.move_to_trash", { ids: [5, 6, "7"] }, (event) => events.push(event), 1000);
   await dispatchCall(exposed, clients, "mail.compose_draft", { to: ["a@b.example"], body: "secret body" }, (event) => events.push(event), 1000);
   await dispatchCall(exposed, clients, "mail.search_mail", { id: 7 }, (event) => events.push(event), 1000);
   const calls = events.filter((event) => event.event === "call");
   assert.equal(calls[0]?.targetId, "42");
-  assert.equal(calls[1]?.targetId, undefined);
+  // move_to_trash names its messages in ids, and they survive the audit filter.
+  assert.deepEqual(sanitizeAudit(calls[1] ?? {}).targetIds, ["5", "6", "7"]);
+  assert.equal(calls[1]?.count, 3);
   assert.equal(calls[2]?.targetId, undefined);
+  assert.equal(calls[2]?.targetIds, undefined);
+  assert.equal(calls[3]?.targetId, undefined);
   assert.equal(JSON.stringify(events).includes("secret body"), false);
 });
