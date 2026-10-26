@@ -85,6 +85,16 @@ release_lock() {
   return 0
 }
 
+# The remote server (#113) runs from `current` under its own LaunchAgent, so it
+# keeps the old code until it restarts. Restart it only when it is loaded.
+restart_remote() {
+  local label="gui/$(id -u)/com.stormychel.applemailmcp.remote"
+  if launchctl print "$label" >/dev/null 2>&1; then
+    launchctl kickstart -k "$label" >/dev/null 2>&1 && say "restarted the remote server" \
+      || printf 'deploy: warning: could not restart the remote server; run scripts/applemail-remote start\n' >&2
+  fi
+}
+
 # Point `current` at a release.
 #
 # `mv -h` is load-bearing: without it mv FOLLOWS the existing `current` symlink
@@ -170,6 +180,7 @@ case "$ACTION" in
     [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
+    restart_remote
     say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'; pkill -f '$MESSAGES_SERVER_REL'; pkill -f '$REMINDERS_SERVER_REL'; pkill -f '$NOTES_SERVER_REL'"
     exit 0
     ;;
@@ -340,6 +351,7 @@ staging=""
 flip "$release"
 committed=1
 say "current -> $(basename "$release")"
+restart_remote
 
 # Keep a few releases so --rollback has somewhere to go.
 all_releases="$(ls -1 "$RELEASES" | sort)"
