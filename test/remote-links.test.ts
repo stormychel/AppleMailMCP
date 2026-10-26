@@ -13,6 +13,7 @@ import { join } from "node:path";
 
 import { createAudit, sanitizeAudit } from "../src/remote/audit.ts";
 import { dispatchCall, type ToolClient } from "../src/remote/dispatch.ts";
+import type { EventKitClient } from "../src/remote/eventkit.ts";
 import { applyLinkExposure } from "../src/remote/link-expose.ts";
 import { listLinkTools } from "../src/remote/link-tools.ts";
 import {
@@ -37,6 +38,14 @@ function links(partial: Partial<LinksConfig> = {}): LinksConfig {
     mailAllow: [],
     msgAllow: [],
     ...partial,
+  };
+}
+
+function neverEventKit(): EventKitClient {
+  return {
+    async call() {
+      throw new Error("eventkit should not be called");
+    },
   };
 }
 
@@ -65,7 +74,9 @@ async function call(
   return routeCall({
     name,
     args,
+    writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
     links: config,
+    eventkit: neverEventKit(),
     exposed: [
       { key, label: key === "mail" ? "Mail" : "Messages", name: tool, inputSchema: { type: "object" } },
     ],
@@ -297,7 +308,9 @@ test("mail.get_links returns hrefs for one message and does not return the body"
     const idle = (await routeCall({
       name: "mail.get_links",
       args: { messageId: "m-9" },
+      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
       links: DEFAULT_LINKS,
+      eventkit: neverEventKit(),
       exposed: [{ key: "mail", label: "Mail", name: "get_message", inputSchema: { type: "object", properties: { id: {} } } }],
       clients: new Map<string, ToolClient>([["mail", client({ content: [{ type: "text", text: html }] }, seen)]]),
       audit: () => undefined,
@@ -309,7 +322,9 @@ test("mail.get_links returns hrefs for one message and does not return the body"
     const result = (await routeCall({
       name: "mail.get_links",
       args: { messageId: "m-9" },
+      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
       links: links({ mail: true }),
+      eventkit: neverEventKit(),
       exposed: [
         {
           key: "mail",
@@ -363,6 +378,7 @@ test("mail.get_links forwards an integer id when get_message expects one", async
       name: "mail.get_links",
       args: { messageId },
       links: links({ mail: true }),
+      eventkit: neverEventKit(),
       exposed,
       clients: new Map<string, ToolClient>([
         ["mail", client({ content: [{ type: "text", text: html }] }, seen)],

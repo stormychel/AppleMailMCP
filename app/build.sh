@@ -80,17 +80,20 @@ if [ "$identity" != "-" ]; then
 fi
 # The bundled Mach-Os each keep a fixed identifier, which is what a privacy grant
 # attaches to, so a grant survives updates. Node's V8 needs JIT under the hardened
-# runtime; the helper needs the Calendars entitlement for EventKit to ask at all.
+# runtime; the helpers need the Calendars (and Reminders) entitlements for EventKit to ask at all.
 server="$bundle/Contents/Resources/server"
 if [ -d "$server" ]; then
   sign --identifier com.stormychel.applemailmcp.node --entitlements "$here/node.entitlements" "$server/bin/node"
   helper="$server/helpers/calendar-delete/build/applecal-delete"
   [ -e "$helper" ] && sign --identifier com.stormychel.applemailmcp.calendar-delete \
     --entitlements "$here/calendar-delete.entitlements" "$helper"
+  bridge="$server/helpers/eventkit-bridge/build/applemail-eventkit"
+  [ -e "$bridge" ] && sign --identifier com.stormychel.applemailmcp.eventkit-bridge \
+    --entitlements "$here/eventkit-bridge.entitlements" "$bridge"
   # Anything else that is a Mach-O (a dependency's prebuilt binary, say) is signed too,
   # or notarisation refuses the app.
   while IFS= read -r file; do
-    [ "$file" = "$server/bin/node" ] || [ "$file" = "${helper:-}" ] && continue
+    [ "$file" = "$server/bin/node" ] || [ "$file" = "${helper:-}" ] || [ "$file" = "${bridge:-}" ] && continue
     file -b "$file" | grep -q 'Mach-O' && sign "$file"
   done < <(find "$server" -type f -perm +111)
 fi
