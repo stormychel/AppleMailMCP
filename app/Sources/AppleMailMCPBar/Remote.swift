@@ -296,11 +296,13 @@ final class RemoteModel {
     func uninstall() { run(["uninstall"]) }
     func importGrokBot() { run(["import-grokbot"], done: "Imported GrokBotMCP's settings and stopped its gateway. Install to start the remote server.") }
     func createSecrets() {
+        // A stored secret path the server would refuse is replaced too: no client can be using it.
+        let secretInvalid = report?.secretPathSet == false
         enqueue {
             // Each only when missing: a new secret path or token breaks every client already set up.
             let outcome: String = await Task.detached {
                 var made: [String] = []
-                if RemoteKeychain.read(account: "secret-path") == nil {
+                if secretInvalid || RemoteKeychain.read(account: "secret-path") == nil {
                     if let failure = RemoteScript.run(["secret", "rotate"]).failureText { return failure }
                     made.append("a secret path")
                 }
