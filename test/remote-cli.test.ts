@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -208,6 +208,34 @@ test("the shell script prints its usage and hands settings commands to the CLI",
     const bad = spawnSync("scripts/applemail-remote", ["write", "messages", "on"], { env, encoding: "utf8" });
     assert.notEqual(bad.status, 0);
     assert.match(bad.stderr, /Messages stays read-only/);
+  } finally {
+    done();
+  }
+});
+
+test("uninstall and expose off finish when tailscale is missing", () => {
+  const { dir, path, done } = scratch();
+  try {
+    const agents = join(dir, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const plist = join(agents, "com.stormychel.applemailmcp.remote.plist");
+    writeFileSync(plist, "<plist/>");
+    const env = {
+      PATH: process.env.PATH ?? "",
+      HOME: dir,
+      APPLEMAIL_CONFIG: path,
+      APPLEMAIL_REMOTE_STATE_DIR: join(dir, "state"),
+      APPLEMAIL_REMOTE_NODE_BIN: process.execPath,
+      // Never this Mac's real tailscale: a test must not reset its Serve entries.
+      APPLEMAIL_REMOTE_TAILSCALE_BIN: join(dir, "no-tailscale"),
+    };
+    const off = spawnSync("scripts/applemail-remote", ["expose", "off"], { env, encoding: "utf8" });
+    assert.equal(off.status, 0, off.stderr);
+    assert.match(off.stdout, /expose: off/);
+    const uninstall = spawnSync("scripts/applemail-remote", ["uninstall"], { env, encoding: "utf8" });
+    assert.equal(uninstall.status, 0, uninstall.stderr);
+    assert.equal(existsSync(plist), false);
+    assert.equal(readFileSync(join(dir, "state", "expose.mode"), "utf8").trim(), "off");
   } finally {
     done();
   }

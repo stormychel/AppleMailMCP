@@ -93,8 +93,9 @@ require_secret() {
 }
 
 resolve_tailscale() {
-  if [ -n "${APPLEMAIL_REMOTE_TAILSCALE_BIN:-}" ] && [ -x "${APPLEMAIL_REMOTE_TAILSCALE_BIN}" ]; then
-    echo "$APPLEMAIL_REMOTE_TAILSCALE_BIN"
+  # Set, it is the only candidate: a path that is not executable means no tailscale.
+  if [ -n "${APPLEMAIL_REMOTE_TAILSCALE_BIN:-}" ]; then
+    [ -x "$APPLEMAIL_REMOTE_TAILSCALE_BIN" ] && echo "$APPLEMAIL_REMOTE_TAILSCALE_BIN" || echo ""
     return
   fi
   local candidate
@@ -116,7 +117,9 @@ run_tailscale() {
   bin="$(resolve_tailscale)"
   if [ -z "$bin" ]; then
     echo "tailscale not found — install it and bring this Mac onto your tailnet" >&2
-    exit 1
+    # return, not exit: `run_tailscale … || true` must survive a missing tailscale
+    # (uninstall and `expose off` rely on that). Elsewhere set -e still stops the script.
+    return 1
   fi
   # Do not hand the server's secrets to the tailscale process.
   env -u APPLEMAIL_REMOTE_TOKEN -u APPLEMAIL_REMOTE_SECRET_PATH "$bin" "$@"
@@ -368,7 +371,7 @@ import_grokbot() {
   if [ -n "$from" ] && [ -f "$from/.env" ]; then
     secret="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?GROKBOT_SECRET_PATH[[:space:]]*=[[:space:]]*["'\'']?([A-Za-z0-9_-]+)["'\'']?[[:space:]]*(#.*)?$/\2/p' "$from/.env" | tail -1)"
   fi
-  if [ -z "$token" ] || [ "${#token}" -lt 16 ]; then
+  if [ -z "$token" ] || [ "${#token}" -lt 16 ] || [ "${#token}" -gt 512 ]; then
     echo "no GrokBotMCP token under Keychain service grokbotmcp (unlock the login keychain at the Mac). Nothing changed." >&2
     exit 2
   fi
@@ -377,10 +380,13 @@ import_grokbot() {
     exit 2
   fi
 
-  local config="${APPLEMAIL_CONFIG:-$HOME/.config/applemail/config.json}"
-  if [ -f "$config" ]; then
-    cp -p "$config" "$config.before-grokbot-import"
-    echo "backed up $config to $config.before-grokbot-import"
+  # Without a colon: an empty APPLEMAIL_CONFIG means no config file, as in src/config.ts.
+  local config="${APPLEMAIL_CONFIG-$HOME/.config/applemail/config.json}"
+  if [ -n "$config" ] && [ -f "$config" ]; then
+    local backup="$config.before-grokbot-import"
+    [ -e "$backup" ] && backup="$backup.$(date +%Y%m%d%H%M%S)"
+    cp -p "$config" "$backup"
+    echo "backed up $config to $backup"
   fi
   cli import-grokbot "$old_state"
   if [ -f "$old_state/expose.mode" ]; then

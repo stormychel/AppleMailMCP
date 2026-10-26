@@ -238,8 +238,9 @@ function runJson(bin: string, args: string[]): unknown | null {
 
 function resolveTailscale(): string | null {
   const fromEnv = process.env.APPLEMAIL_REMOTE_TAILSCALE_BIN;
+  // Set, it is the only candidate, as in scripts/applemail-remote.
+  if (fromEnv) return existsSync(fromEnv) ? fromEnv : null;
   const candidates = [
-    fromEnv,
     "/opt/homebrew/bin/tailscale",
     "/usr/local/bin/tailscale",
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
