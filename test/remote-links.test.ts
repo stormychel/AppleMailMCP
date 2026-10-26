@@ -377,6 +377,7 @@ test("mail.get_links forwards an integer id when get_message expects one", async
     const result = (await routeCall({
       name: "mail.get_links",
       args: { messageId },
+      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
       links: links({ mail: true }),
       eventkit: neverEventKit(),
       exposed,
