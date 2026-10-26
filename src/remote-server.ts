@@ -11,7 +11,9 @@
 //  repo's own stdio servers; which of them are on is re-read from the
 //  "remote" section of the config file, so the menu bar can toggle them
 //  without a restart. Calendar and Reminders writes are gateway tools through
-//  the EventKit helper, off until that section enables them. Mail and
+//  the EventKit helper, off until that section enables them. Mail writes are
+//  the mail server's own tools: that child is restarted with its write or
+//  compose flag only while the matching remote toggle is on. Mail and
 //  Messages links are off until it turns them on. The local "switches" never
 //  apply here.
 //
@@ -34,16 +36,26 @@ import { loadSecretPath, loadToken, secretIsStrong, tokenIsStrong, unsetSecrets 
 import { readDesired, type Desired } from "./remote/desired.ts";
 import { createEventKitClient, eventKitBin } from "./remote/eventkit.ts";
 import { readOptions } from "./remote/options.ts";
-import { listQualified, qualify, type ExposedTool, type ToolClient } from "./remote/dispatch.ts";
+import { grantedTools, listQualified, qualify, type ExposedTool, type ToolClient } from "./remote/dispatch.ts";
 import { listLinkTools } from "./remote/link-tools.ts";
 import { readLinks } from "./remote/links.ts";
 import { routeCall } from "./remote/route.ts";
 import { readRemoteSettings } from "./remote/settings.ts";
 import { readAliases } from "./remote/store-ids.ts";
 import { listDefaultTools, listWriteTools } from "./remote/write-tools.ts";
-import { readWrites } from "./remote/writes.ts";
+import { readWrites, type WriteConfig } from "./remote/writes.ts";
 import { createFront } from "./remote/front.ts";
-import { BACKENDS, backendScript, exposeTools, scrubEnv, type BackendKey, type BackendSpec } from "./remote/policy.ts";
+import {
+  BACKENDS,
+  backendMode,
+  backendScript,
+  childEnv,
+  exposeTools,
+  mailGrantFor,
+  type BackendKey,
+  type BackendSpec,
+  type MailGrants,
+} from "./remote/policy.ts";
 import { Slots, TokenBucket } from "./remote/ratelimit.ts";
 import { redact } from "./remote/redact.ts";
 import { assertNoSecrets, type RuntimeStatus } from "./remote/runtime-status.ts";
@@ -59,7 +71,13 @@ type LiveBackend = {
   client: Client;
   tools: ExposedTool[];
   withheld: string[];
+  /** backendMode of the flags it was started with; a change restarts it. */
+  mode: string;
 };
+
+function mailGrants(writes: WriteConfig): MailGrants {
+  return { write: writes.mail, compose: writes.compose };
+}
 
 function home(): string {
   return process.env.HOME ?? "/tmp";
@@ -173,7 +191,7 @@ async function main(): Promise<void> {
     });
   }
 
-  async function startBackend(spec: BackendSpec): Promise<void> {
+  async function startBackend(spec: BackendSpec, grants: MailGrants): Promise<void> {
     const script = backendScript(root, spec);
     if (!existsSync(script)) {
       const err = new Error("missing backend script");
@@ -187,7 +205,7 @@ async function main(): Promise<void> {
     const transport = new StdioClientTransport({
       command: nodeBin,
       args: [script],
-      env: scrubEnv(process.env),
+      env: childEnv(spec.key, process.env, grants),
       stderr: "pipe",
     });
     pipeStderr(spec.key, transport);
@@ -210,19 +228,25 @@ async function main(): Promise<void> {
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       }));
-      const selected = exposeTools(spec.key, tools);
-      const exposed: ExposedTool[] = selected.exposed.map((tool) => ({
-        key: spec.key,
-        label: spec.label,
-        name: tool.name,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-      }));
-      live.set(spec.key, { spec, client, tools: exposed, withheld: selected.withheld });
+      const selected = exposeTools(spec.key, tools, grants);
+      const exposed: ExposedTool[] = selected.exposed.map((tool) => {
+        const grant = mailGrantFor(spec.key, tool.name);
+        return {
+          key: spec.key,
+          label: spec.label,
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+          ...(grant ? { grant, annotations: { ...tool.annotations } } : {}),
+        };
+      });
+      const mode = backendMode(spec.key, grants);
+      live.set(spec.key, { spec, client, tools: exposed, withheld: selected.withheld, mode });
       audit({
         event: "backend_up",
         backend: spec.label,
-        readOnly: true,
+        readOnly: mode === "read",
+        mode,
         tools: exposed.length,
         withheld: selected.withheld,
       });
@@ -268,6 +292,7 @@ async function main(): Promise<void> {
           up: Boolean(item),
           tools: item ? item.tools.map((tool) => qualify(spec.key, tool.name)) : [],
           withheld: item?.withheld ?? [],
+          mode: item?.mode ?? null,
           errorType: item ? null : enabled ? (failures.get(spec.key) ?? null) : null,
         };
       }),
@@ -281,8 +306,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     const settings = readRemoteSettings();
     const desired = readDesired(settings);
+    const grants = mailGrants(readWrites(settings));
     const mtime = settings.mtimeMs;
     const pending = BACKENDS.some((spec) => desired[spec.key] && !live.has(spec.key));
+    // A backend whose flags no longer match the remote toggles is stopped and started again.
+    const stale = (key: BackendKey) => {
+      const item = live.get(key);
+      return Boolean(item && item.mode !== backendMode(key, grants));
+    };
     const changed = mtime !== lastMtime;
     if (!force && !changed && !pending) return;
     if (!force && !changed && pending && Date.now() - lastFailAttempt < 30_000) return;
@@ -290,7 +321,7 @@ async function main(): Promise<void> {
     // so that never waits. And the wait is bounded: a client holding a GET stream open
     // counts as a call for as long as it stays connected, and every new request queues
     // behind this lock, so an unbounded wait wedged the whole gateway (#22).
-    const stopping = BACKENDS.some((spec) => !desired[spec.key] && live.has(spec.key));
+    const stopping = BACKENDS.some((spec) => (!desired[spec.key] && live.has(spec.key)) || stale(spec.key));
     if (stopping) {
       const deadline = Date.now() + toolTimeoutMs;
       while (calls > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
@@ -299,10 +330,11 @@ async function main(): Promise<void> {
 
     for (const spec of BACKENDS) {
       const want = desired[spec.key];
+      if (want && stale(spec.key)) await stopBackend(spec.key);
       const have = live.has(spec.key);
       if (want && !have) {
         try {
-          await startBackend(spec);
+          await startBackend(spec, grants);
           failures.delete(spec.key);
         } catch (err) {
           const errorType = err instanceof Error ? err.name : "Error";
@@ -341,7 +373,13 @@ async function main(): Promise<void> {
   ): Promise<void> {
     await beginCall();
     try {
-      const exposed = [...live.values()].flatMap((item) => item.tools);
+      const settings = readRemoteSettings();
+      const writes = readWrites(settings);
+      // Filtered again per request: a toggle turned off hides its tools before reconcile restarts the child.
+      const exposed = grantedTools(
+        [...live.values()].flatMap((item) => item.tools),
+        mailGrants(writes),
+      );
       const clients = new Map<string, ToolClient>();
       for (const [key, item] of live) {
         const backend = item;
@@ -350,8 +388,6 @@ async function main(): Promise<void> {
             backend.client.callTool({ name, arguments: args }) as Promise<unknown>,
         });
       }
-      const settings = readRemoteSettings();
-      const writes = readWrites(settings);
       const links = readLinks(settings);
       const exposedKeys = [...new Set(exposed.map((tool) => tool.key))];
       const server = new Server(

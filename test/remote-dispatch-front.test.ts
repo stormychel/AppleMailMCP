@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AuditFn } from "../src/remote/audit.ts";
-import { dispatchCall, type ToolClient } from "../src/remote/dispatch.ts";
+import { dispatchCall, grantedTools, listQualified, type ToolClient } from "../src/remote/dispatch.ts";
 import { createFront } from "../src/remote/front.ts";
 import { Slots, TokenBucket } from "../src/remote/ratelimit.ts";
 
@@ -179,4 +179,39 @@ test("authenticated calls are rate limited", async () => {
     await server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a mail write tool is listed with its own hints and audited with its target id, never its arguments", async () => {
+  const exposed = [
+    { key: "mail", label: "Mail", name: "search_mail", inputSchema: {} },
+    {
+      key: "mail",
+      label: "Mail",
+      name: "compose_draft",
+      inputSchema: {},
+      grant: "compose" as const,
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    { key: "mail", label: "Mail", name: "move_to_trash", inputSchema: {}, grant: "write" as const, annotations: { destructiveHint: true } },
+  ];
+  const listed = listQualified(exposed);
+  assert.deepEqual(listed[0]?.annotations, { readOnlyHint: true });
+  // A backend claiming readOnlyHint on a write tool does not carry it through.
+  assert.equal(listed[1]?.annotations.readOnlyHint, false);
+  assert.equal(listed[2]?.annotations.destructiveHint, true);
+  assert.deepEqual(
+    grantedTools(exposed, { write: true, compose: false }).map((tool) => tool.name),
+    ["search_mail", "move_to_trash"],
+  );
+
+  const events: Record<string, unknown>[] = [];
+  const clients = new Map<string, ToolClient>([["mail", { callTool: async () => ({ content: [{ type: "text", text: "ok" }] }) }]]);
+  await dispatchCall(exposed, clients, "mail.move_to_trash", { id: 42, dryRun: true }, (event) => events.push(event), 1000);
+  await dispatchCall(exposed, clients, "mail.compose_draft", { to: ["a@b.example"], body: "secret body" }, (event) => events.push(event), 1000);
+  await dispatchCall(exposed, clients, "mail.search_mail", { id: 7 }, (event) => events.push(event), 1000);
+  const calls = events.filter((event) => event.event === "call");
+  assert.equal(calls[0]?.targetId, "42");
+  assert.equal(calls[1]?.targetId, undefined);
+  assert.equal(calls[2]?.targetId, undefined);
+  assert.equal(JSON.stringify(events).includes("secret body"), false);
 });

@@ -15,6 +15,8 @@ export type RuntimeBackend = {
   up: boolean;
   tools: string[];
   withheld: string[];
+  /** "read", or for mail the remote write flags it was started with ("write", "compose", "write+compose"). */
+  mode: string | null;
   errorType: string | null;
 };
 

@@ -44,6 +44,8 @@ function writes(partial: Partial<WriteConfig> = {}): WriteConfig {
   return {
     cal: false,
     reminders: false,
+    mail: false,
+    compose: false,
     calendars: [],
     lists: [],
     calendarsValid: true,
@@ -141,8 +143,10 @@ test("the writes section round-trips and mail cannot be given a write switch", (
     assert.equal(stored.reminders, false);
     assert.deepEqual(stored.calendars, ["Home", "Work"]);
     assert.equal(readFileSync(path, "utf8").includes("token"), false);
-    assert.throws(() => setWrite(stored, "mail", true), /Mail and Messages stay read-only/);
-    assert.throws(() => setWrite(stored, "messages", true), /read-only/);
+    assert.equal(setWrite(stored, "mail", true).mail, true);
+    assert.equal(setWrite(stored, "draft", true).compose, true);
+    assert.throws(() => setWrite(stored, "messages", true), /Messages stays read-only/);
+    assert.throws(() => setAllowlist(stored, "mail", ["Inbox"]), /no allowlist/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
