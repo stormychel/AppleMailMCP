@@ -64,6 +64,8 @@ const REFUSED_KEYS = new Set([
 ]);
 
 const MAX_STRING = 80;
+// Room for the 50 ids a move_to_trash call may name (MAX_TRASH_IDS in src/mail-write.ts).
+const MAX_ARRAY = 50;
 const ROTATE_BYTES = 5_000_000;
 
 export function sanitizeAudit(event: Record<string, unknown>): Record<string, unknown> {
@@ -103,7 +105,7 @@ function sanitizeValue(key: string, value: unknown): unknown {
   }
   if (typeof value === "boolean" || value === null) return value;
   if (Array.isArray(value)) {
-    return value.slice(0, 40).map((item) => {
+    return value.slice(0, MAX_ARRAY).map((item) => {
       if (typeof item === "string") return item.slice(0, MAX_STRING);
       if (typeof item === "number" && Number.isFinite(item)) return item;
       if (item && typeof item === "object") return sanitizeAudit(item as Record<string, unknown>);

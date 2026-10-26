@@ -215,6 +215,12 @@ test("a mail write tool is listed with its own hints and audited with its target
   // move_to_trash names its messages in ids, and they survive the audit filter.
   assert.deepEqual(sanitizeAudit(calls[1] ?? {}).targetIds, ["5", "6", "7"]);
   assert.equal(calls[1]?.count, 3);
+  const fifty = Array.from({ length: 50 }, (_, index) => index + 1);
+  const full: Record<string, unknown>[] = [];
+  await dispatchCall(exposed, clients, "mail.move_to_trash", { ids: fifty }, (event) => full.push(event), 1000);
+  const logged = sanitizeAudit(full.find((event) => event.event === "call") ?? {});
+  assert.equal((logged.targetIds as string[]).length, 50);
+  assert.equal((logged.targetIds as string[])[49], "50");
   assert.equal(calls[2]?.targetId, undefined);
   assert.equal(calls[2]?.targetIds, undefined);
   assert.equal(calls[3]?.targetId, undefined);
