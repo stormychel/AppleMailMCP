@@ -53,6 +53,8 @@ struct PanelView: View {
                     updates
                     permissions
                 }
+                // Clears the edge fade below, so the last card never sits under it.
+                .padding(.bottom, 14)
             }
             .scrollIndicators(.never)
             .frame(maxHeight: 700)
@@ -385,12 +387,13 @@ struct PanelView: View {
                 Button("License Agreement") { model.openDocument("EULA") }
                 Button("Privacy") { model.openDocument("Privacy") }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis.circle").font(.caption)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Setup, help, diagnostics and more")
+            .accessibilityLabel("More")
             Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()
