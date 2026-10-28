@@ -57,7 +57,13 @@ KEYCHAIN_SECRET="secret-path"
 mkdir -p "$STATE"
 chmod 700 "$STATE"
 
-if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
+# A disabled install taking itself down (#122, below) must not stop here: a node that
+# moved would otherwise leave its KeepAlive agent failing forever with Funnel still up.
+takedown=0
+if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ]; then
+  case "${1:-}" in run|apply-expose) takedown=1 ;; esac
+fi
+if [ "$takedown" -eq 0 ] && { [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; }; then
   echo "node not found — set APPLEMAIL_REMOTE_NODE_BIN (Homebrew node is /opt/homebrew/bin/node)" >&2
   exit 1
 fi
@@ -478,20 +484,25 @@ shift || true
 # Disabled (#122): nothing ships or installs remote mode any more. Commands that
 # start or expose it refuse unless APPLEMAIL_REMOTE_ENABLE=1; the ones that stop,
 # remove or inspect it still work, so an existing install can be taken down.
-if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ]; then
+if [ "$takedown" -eq 1 ]; then
   case "$cmd" in
     run|apply-expose)
       # An install from before keeps calling these from its LaunchAgents. Take it
       # down instead of refusing, or KeepAlive respawns a refused gateway forever and
       # Funnel stays published with nothing left to reapply or remove it. The plists
-      # go before the bootouts, since booting out the calling agent ends this script.
+      # go first and the calling agent is booted out last, since that ends this script.
       echo "remote mode is disabled (#122); removing this install's LaunchAgents and exposure" >&2
       mkdir -p "$STATE"
       printf 'off\n' >"$STATE/expose.mode"
       apply_off || true
       rm -f "$PLIST_GATEWAY" "$PLIST_EXPOSE"
-      launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
-      launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+      if [ "$cmd" = run ]; then
+        launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+        launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+      else
+        launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+        launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+      fi
       exit 0 ;;
   esac
 fi
