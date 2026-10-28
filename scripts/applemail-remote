@@ -478,8 +478,25 @@ shift || true
 # Disabled (#122): nothing ships or installs remote mode any more. Commands that
 # start or expose it refuse unless APPLEMAIL_REMOTE_ENABLE=1; the ones that stop,
 # remove or inspect it still work, so an existing install can be taken down.
+if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ]; then
+  case "$cmd" in
+    run|apply-expose)
+      # An install from before keeps calling these from its LaunchAgents. Take it
+      # down instead of refusing, or KeepAlive respawns a refused gateway forever and
+      # Funnel stays published with nothing left to reapply or remove it. The plists
+      # go before the bootouts, since booting out the calling agent ends this script.
+      echo "remote mode is disabled (#122); removing this install's LaunchAgents and exposure" >&2
+      mkdir -p "$STATE"
+      printf 'off\n' >"$STATE/expose.mode"
+      apply_off || true
+      rm -f "$PLIST_GATEWAY" "$PLIST_EXPOSE"
+      launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+      launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+      exit 0 ;;
+  esac
+fi
 case "$cmd" in
-  run|install|start|expose|apply-expose|on|import-grokbot)
+  install|start|expose|on|import-grokbot)
     if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ] && ! { [ "$cmd" = expose ] && [ "${1:-}" = off ]; }; then
       echo "remote mode is disabled (#122). Set APPLEMAIL_REMOTE_ENABLE=1 to use $cmd anyway." >&2
       exit 2

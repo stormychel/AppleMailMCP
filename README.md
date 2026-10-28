@@ -705,7 +705,7 @@ Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC
 
 Remote mode (#109) served the five servers over HTTPS through Tailscale, for MCP clients that could not run them locally, such as Grok. It is disabled (#122): Grok Bot now runs on the Mac and uses the local servers like Claude does, so nothing here should be reachable from off the Mac. The code stays in `src/remote/`, `src/remote-server.ts` and `scripts/applemail-remote`, but the app does not ship it, `deploy.sh` does not start it, and both the server and the commands that start or expose it refuse to run unless `APPLEMAIL_REMOTE_ENABLE=1` is set.
 
-To take down an install left from before: `scripts/applemail-remote uninstall` removes its LaunchAgents and turns Tailscale exposure off.
+An install left from before takes itself down: its LaunchAgents call `run` and `apply-expose`, which now turn Tailscale exposure off and remove both agents. `scripts/applemail-remote uninstall`, from a checkout or a deployed release (the app does not carry the script), does the same by hand.
 
 ## Safety guarantees
 
