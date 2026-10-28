@@ -114,6 +114,7 @@ async function startRemote(t: { after(fn: () => void): void }, config: Record<st
       PATH: process.env.PATH ?? "",
       HOME: home,
       APPLEMAIL_CONFIG: path,
+      APPLEMAIL_REMOTE_ENABLE: "1",
       APPLEMAIL_REMOTE_TOKEN: TOKEN,
       APPLEMAIL_REMOTE_SECRET_PATH: SECRET,
       APPLEMAIL_REMOTE_PORT: String(port),

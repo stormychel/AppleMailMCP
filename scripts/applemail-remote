@@ -475,6 +475,17 @@ USAGE
 cmd="${1:-status}"
 shift || true
 
+# Disabled (#122): nothing ships or installs remote mode any more. Commands that
+# start or expose it refuse unless APPLEMAIL_REMOTE_ENABLE=1; the ones that stop,
+# remove or inspect it still work, so an existing install can be taken down.
+case "$cmd" in
+  run|install|start|expose|apply-expose|on|import-grokbot)
+    if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ] && ! { [ "$cmd" = expose ] && [ "${1:-}" = off ]; }; then
+      echo "remote mode is disabled (#122). Set APPLEMAIL_REMOTE_ENABLE=1 to use $cmd anyway." >&2
+      exit 2
+    fi ;;
+esac
+
 case "$cmd" in
   run)
     require_secret

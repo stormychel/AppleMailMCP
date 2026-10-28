@@ -60,9 +60,6 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
     let pid: Int32
     let kind: ServerKind
     let started: Date
-    /// Started by the remote server (#114), or GrokBotMCP's gateway before it, rather than by Claude (#86). The gateway does not
-    /// start a backend again when it exits, so these are never signalled from here.
-    var viaGateway = false
 
     var id: Int32 { pid }
 
@@ -91,22 +88,16 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
             let fields = line.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: true)
             return fields.count == 9 ? fields : nil
         }
-        // Every process's command, to see what started each server.
-        var commands: [Int32: String] = [:]
-        for fields in rows {
-            if let pid = Int32(fields[0]) { commands[pid] = String(fields[8]) }
-        }
         var found: [ServerProcess] = []
         for fields in rows {
-            guard let pid = Int32(fields[0]), let ppid = Int32(fields[1]), UInt32(fields[2]) == uid else { continue }
+            guard let pid = Int32(fields[0]), UInt32(fields[2]) == uid else { continue }
             let argv = fields[8].split(separator: " ", omittingEmptySubsequences: true).map(String.init)
             guard argv.count == 2, URL(fileURLWithPath: argv[0]).lastPathComponent == "node",
                   case let script = argv[1],
                   let kind = ServerKind.allCases.first(where: { isDeployed(script, $0, deployRoot) })
             else { continue }
             guard let started = lstart.date(from: fields[3...7].joined(separator: " ")) else { continue }
-            let parent = commands[ppid] ?? ""
-            found.append(ServerProcess(pid: pid, kind: kind, started: started, viaGateway: parent.contains("/GrokBotMCP/") || parent.contains("/src/remote-server.ts")))
+            found.append(ServerProcess(pid: pid, kind: kind, started: started))
         }
         return found
     }

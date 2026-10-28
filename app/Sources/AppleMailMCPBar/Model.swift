@@ -28,8 +28,6 @@ final class Model {
     var registering = false
     var health: [Health.Report] = []
     var licenseStatus: License.Status = .notRequired
-    /// The remote server (#114), polled by its own section while that is open.
-    let remote = RemoteModel()
     var activating = false
     @ObservationIgnored private var recheckingLicense = false
     /// A failed re-check (offline) is tried again hourly, not on every refresh.
@@ -201,9 +199,9 @@ final class Model {
         defaults.set(true, forKey: Model.setupDoneKey)
     }
 
-    /// Whether an app a person uses Claude in (not a background job like GrokBotMCP's
-    /// gateway) last read this store successfully, for the setup window's last step. Only
-    /// each app's newest report counts, so an older success never hides a refusal since.
+    /// Whether an app a person uses Claude in (not a background job) last read this store
+    /// successfully, for the setup window's last step. Only each app's newest report counts,
+    /// so an older success never hides a refusal since.
     func canRead(_ kind: ServerKind) -> Bool {
         Health.byHost(health).contains { $0.host != "Background process" && $0.reports[kind]?.state == "ok" }
     }
@@ -216,14 +214,13 @@ final class Model {
 
     /// Started before the deployed release, so still running the code it replaced.
     func isStale(_ process: ServerProcess) -> Bool {
-        guard let release, !process.viaGateway else { return false }
+        guard let release else { return false }
         return process.started < wholeSecond(release.deployed)
     }
 
     /// Started before the config file last changed, so still running with the switches it had.
     func missesConfig(_ process: ServerProcess) -> Bool {
-        // The gateway's servers never read the file (it hands them an empty APPLEMAIL_CONFIG).
-        guard let configModified, !process.viaGateway,
+        guard let configModified,
               SwitchDef.all.contains(where: { $0.server == process.kind }) else { return false }
         return process.started < wholeSecond(configModified)
     }
@@ -233,12 +230,6 @@ final class Model {
     /// it is left alone: a restart it didn't need is worse than one it is shown to need.
     private func wholeSecond(_ date: Date) -> Date {
         Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
-    }
-
-    /// The remote server's servers on old code: refreshed by restarting it, not from here.
-    var gatewayStaleCount: Int {
-        guard let release else { return 0 }
-        return processes.filter { $0.viaGateway && $0.started < wholeSecond(release.deployed) }.count
     }
 
     var staleCount: Int { processes.filter(isStale).count }
