@@ -54,28 +54,6 @@ import Testing
         #expect(found.map(\.kind) == [.mail, .calendar, .reminders])
     }
 
-    @Test func marksServersStartedByTheGateway() {
-        let gateway = """
-          900     1   501 Tue Oct 21 07:00:00 2026     /opt/homebrew/bin/node --disable-warning=ExperimentalWarning /Users/m/Source/GrokBotMCP/src/gateway.ts
-          901   900   501 Tue Oct 21 07:00:01 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/server.ts
-          902   777   501 Tue Oct 21 07:00:01 2026     node /Users/m/.local/share/applemail/current/src/server.ts
-          777     1   501 Tue Oct 21 06:00:00 2026     /Applications/Claude.app/Contents/MacOS/claude
-        """
-        let found = ServerProcess.parse(gateway, uid: 501, deployRoot: root)
-        #expect(found.map(\.pid) == [901, 902])
-        #expect(found.map(\.viaGateway) == [true, false])
-    }
-
-    @Test func marksServersStartedByTheRemoteServer() {
-        let remote = """
-          950     1   501 Tue Oct 21 07:00:00 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/remote-server.ts
-          951   950   501 Tue Oct 21 07:00:01 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/server.ts
-        """
-        let found = ServerProcess.parse(remote, uid: 501, deployRoot: root)
-        #expect(found.map(\.pid) == [951])
-        #expect(found.map(\.viaGateway) == [true])
-    }
-
     @Test func readsSingleDigitDaysPaddedWithSpaces() throws {
         let calendar = try #require(ServerProcess.parse(ps, uid: 501, deployRoot: root).first { $0.pid == 102 })
         let parts = Calendar(identifier: .gregorian).dateComponents([.day, .hour, .minute], from: calendar.started)
@@ -321,45 +299,5 @@ import Testing
         let redacted = model.diagnostics()
         #expect(redacted.contains("~/Library/Group Containers"))
         #expect(!redacted.contains(Paths.home.path))
-    }
-}
-
-@Suite struct RemoteStatus {
-    @Test func readsAStatusReportAndDefaultsWhatAnOlderScriptLeavesOut() throws {
-        let json = """
-        {"gateway":"up","pid":42,"killSwitch":false,"mode":"raw","port":8787,"exposeDesired":"funnel","exposeActual":"funnel",
-         "tailscale":"running","dnsName":"mini.tail.ts.net","funnel":true,"serve":true,"publicUrl":"https://mini.tail.ts.net/s/mcp",
-         "tokenInKeychain":true,"rateLimitRpm":120,"rateLimitBurst":20,"maxConcurrent":4,"launchAgentGateway":true,"launchAgentExpose":true,
-         "hideDeleted":true,"eventkitHelper":true,
-         "writes":{"cal":true,"reminders":false,"calendars":["Home"],"lists":[],"calendarsValid":true,"listsValid":true},
-         "links":{"mail":false,"msg":false,"mailAllow":[],"msgAllow":[],"mailAllowValid":true,"msgAllowValid":true},
-         "backends":[{"key":"mail","label":"Mail","enabled":true,"up":true,"exposed":true,"tools":["mail.search_mail"],"withheld":[],"mode":"write","errorType":null}]}
-        """
-        let report = try #require(RemoteReport.parse(Data(json.utf8)))
-        #expect(report.up)
-        #expect(report.installed)
-        #expect(report.writes?.cal == true)
-        // An older script has no mail write keys: they read as off.
-        #expect(report.writes?.mail == false)
-        #expect(report.writes?.compose == false)
-        #expect(report.backends.first?.mode == "write")
-        #expect(RemoteReport.parse(Data("not json".utf8)) == nil)
-    }
-
-    @Test func needsBothSecretsBeforeInstall() throws {
-        func report(_ extra: String) throws -> RemoteReport {
-            let json = """
-            {"gateway":"down","killSwitch":false,"exposeDesired":"off","exposeActual":"unknown","tailscale":"stopped",
-             "launchAgentGateway":false,"launchAgentExpose":false,"backends":[]\(extra)}
-            """
-            return try #require(RemoteReport.parse(Data(json.utf8)))
-        }
-        // A token alone is not enough, and a missing DNS name (no URL) is not a missing secret.
-        #expect(try report(#","tokenInKeychain":true,"secretPathSet":false"#).hasSecrets == false)
-        #expect(try report(#","tokenInKeychain":true,"secretPathSet":true"#).hasSecrets)
-        #expect(try report(#","tokenInKeychain":false,"secretPathSet":true"#).hasSecrets == false)
-        // An older script has no secretPathSet: a URL stands in for it.
-        #expect(try report(#","tokenInKeychain":true,"publicUrl":"https://m.ts.net/s/mcp""#).hasSecrets)
-        #expect(try report(#","tokenInKeychain":true"#).hasSecrets == false)
     }
 }

@@ -17,6 +17,9 @@
 //  Messages links are off until it turns them on. The local "switches" never
 //  apply here.
 //
+//  Disabled (#122): Grok Bot now runs on the Mac and uses the local servers, so
+//  nothing ships or starts this. It refuses to run unless APPLEMAIL_REMOTE_ENABLE=1.
+//
 
 import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -117,6 +120,10 @@ export function remoteStateDir(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 async function main(): Promise<void> {
+  if (process.env.APPLEMAIL_REMOTE_ENABLE !== "1") {
+    console.error("[remote] remote mode is disabled (#122). Set APPLEMAIL_REMOTE_ENABLE=1 to run it anyway.");
+    process.exit(1);
+  }
   const secret = loadSecretPath();
   const token = loadToken();
   unsetSecrets();

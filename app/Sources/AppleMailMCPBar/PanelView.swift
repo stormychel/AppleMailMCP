@@ -50,7 +50,6 @@ struct PanelView: View {
                     if !model.registrations.isEmpty { claude }
                     access
                     switches
-                    RemoteSection(remote: model.remote)
                     updates
                     permissions
                 }
@@ -125,18 +124,11 @@ struct PanelView: View {
                     let all = model.processes(of: kind)
                     ServerTile(
                         kind: kind,
-                        running: all.filter { !$0.viaGateway }.count,
-                        viaGateway: all.filter(\.viaGateway).count,
+                        running: all.count,
                         stale: all.filter(model.isStale).count,
                         switchChanged: model.pendingSwitchServers.contains(kind)
                     )
                 }
-            }
-            if model.gatewayStaleCount > 0 {
-                Label("Servers the remote server started predate this release. Restart it to update them.", systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -454,7 +446,6 @@ struct Section<Content: View>: View {
 private struct ServerTile: View {
     let kind: ServerKind
     let running: Int
-    var viaGateway = 0
     let stale: Int
     let switchChanged: Bool
 
@@ -464,7 +455,7 @@ private struct ServerTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(running + viaGateway == 0 ? Color.secondary.opacity(0.55) : dotColor))
+                .background(Circle().fill(running == 0 ? Color.secondary.opacity(0.55) : dotColor))
             VStack(alignment: .leading, spacing: 1) {
                 Text(kind.title).font(.callout.weight(.medium))
                 Text(status).font(.caption2).foregroundStyle(stale > 0 || switchChanged ? .orange : .secondary)
@@ -480,16 +471,13 @@ private struct ServerTile: View {
     private var dotColor: Color { stale > 0 || switchChanged ? .orange : .green }
 
     private var status: String {
-        if running == 0 && viaGateway > 0 { return "\(viaGateway) via remote" }
         if running == 0 { return "Idle" }
         if stale > 0 { return "\(stale) on old code" }
         if switchChanged { return "Switch changed" }
-        let own = running == 1 ? "1 running" : "\(running) running"
-        return viaGateway > 0 ? "\(own) · \(viaGateway) remote" : own
+        return running == 1 ? "1 running" : "\(running) running"
     }
 
     private var help: String {
-        if running == 0 && viaGateway > 0 { return "Started by the remote server (or GrokBotMCP's gateway), which manages it. Restart here leaves it alone." }
         if running == 0 { return "Not running. Claude starts it when a session uses it." }
         if stale > 0 { return "Started before the current release. Restart to run the new code." }
         if switchChanged { return "Started before the config file changed. Restart to apply the switches." }

@@ -87,13 +87,10 @@ if [ -d "$server" ]; then
   helper="$server/helpers/calendar-delete/build/applecal-delete"
   [ -e "$helper" ] && sign --identifier com.stormychel.applemailmcp.calendar-delete \
     --entitlements "$here/calendar-delete.entitlements" "$helper"
-  bridge="$server/helpers/eventkit-bridge/build/applemail-eventkit"
-  [ -e "$bridge" ] && sign --identifier com.stormychel.applemailmcp.eventkit-bridge \
-    --entitlements "$here/eventkit-bridge.entitlements" "$bridge"
   # Anything else that is a Mach-O (a dependency's prebuilt binary, say) is signed too,
   # or notarisation refuses the app.
   while IFS= read -r file; do
-    [ "$file" = "$server/bin/node" ] || [ "$file" = "${helper:-}" ] || [ "$file" = "${bridge:-}" ] && continue
+    [ "$file" = "$server/bin/node" ] || [ "$file" = "${helper:-}" ] && continue
     file -b "$file" | grep -q 'Mach-O' && sign "$file"
   done < <(find "$server" -type f -perm +111)
 fi

@@ -245,3 +245,47 @@ test("uninstall and expose off finish when tailscale is missing", () => {
     done();
   }
 });
+
+test("a leftover install's agents take it down while remote mode is disabled (#122)", () => {
+  const { dir, path, done } = scratch();
+  try {
+    const agents = join(dir, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const gateway = join(agents, "com.stormychel.applemailmcp.remote.plist");
+    const expose = join(agents, "com.stormychel.applemailmcp.remote-expose.plist");
+    writeFileSync(gateway, "<plist/>");
+    writeFileSync(expose, "<plist/>");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    // Records each bootout, so the test sees which agent goes last: the caller must.
+    const calls = join(dir, "launchctl.log");
+    writeFileSync(join(bin, "launchctl"), `#!/bin/sh\necho "$@" >> "${calls}"\nexit 0\n`, { mode: 0o755 });
+    const env = {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HOME: dir,
+      APPLEMAIL_CONFIG: path,
+      APPLEMAIL_REMOTE_STATE_DIR: join(dir, "state"),
+      // A node that moved must not stop the take-down.
+      APPLEMAIL_REMOTE_NODE_BIN: join(dir, "no-node"),
+      APPLEMAIL_REMOTE_TAILSCALE_BIN: join(dir, "no-tailscale"),
+    };
+    for (const [cmd, last] of [["run", "remote"], ["apply-expose", "remote-expose"]]) {
+      writeFileSync(gateway, "<plist/>");
+      writeFileSync(expose, "<plist/>");
+      writeFileSync(calls, "");
+      const result = spawnSync("scripts/applemail-remote", [cmd], { env, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+      const bootouts = readFileSync(calls, "utf8").trim().split("\n").filter((l) => l.startsWith("bootout"));
+      assert.equal(bootouts.length, 2);
+      assert.ok(bootouts[1].endsWith(`com.stormychel.applemailmcp.${last}`), bootouts.join(" | "));
+      assert.equal(existsSync(gateway), false);
+      assert.equal(existsSync(expose), false);
+      assert.equal(readFileSync(join(dir, "state", "expose.mode"), "utf8").trim(), "off");
+    }
+    const install = spawnSync("scripts/applemail-remote", ["install"], { env: { ...env, APPLEMAIL_REMOTE_NODE_BIN: process.execPath }, encoding: "utf8" });
+    assert.equal(install.status, 2);
+    assert.match(install.stderr, /disabled \(#122\)/);
+  } finally {
+    done();
+  }
+});
