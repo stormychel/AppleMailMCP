@@ -51,7 +51,7 @@ done
 lipo -create "${slices[@]}" -output "$dest/bin/node"
 cp "$(dirname "${slices[0]}")/../LICENSE" "$dest/bin/NODE-LICENSE"
 
-git -C "$repo" archive "$REF" src helpers package.json package-lock.json | tar -x -C "$dest"
+git -C "$repo" archive "$REF" src helpers launchd scripts/applemail-remote package.json package-lock.json | tar -x -C "$dest"
 ( cd "$dest" && npm ci --omit=dev --ignore-scripts --silent >/dev/null 2>&1 ) || {
   echo "bundle-server: npm ci failed" >&2
   exit 1
