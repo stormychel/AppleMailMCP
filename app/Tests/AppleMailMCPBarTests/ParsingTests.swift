@@ -54,18 +54,6 @@ import Testing
         #expect(found.map(\.kind) == [.mail, .calendar, .reminders])
     }
 
-    @Test func marksServersStartedByTheGateway() {
-        let gateway = """
-          900     1   501 Tue Oct 21 07:00:00 2026     /opt/homebrew/bin/node --disable-warning=ExperimentalWarning /Users/m/Source/GrokBotMCP/src/gateway.ts
-          901   900   501 Tue Oct 21 07:00:01 2026     /opt/homebrew/bin/node /Users/m/.local/share/applemail/current/src/server.ts
-          902   777   501 Tue Oct 21 07:00:01 2026     node /Users/m/.local/share/applemail/current/src/server.ts
-          777     1   501 Tue Oct 21 06:00:00 2026     /Applications/Claude.app/Contents/MacOS/claude
-        """
-        let found = ServerProcess.parse(gateway, uid: 501, deployRoot: root)
-        #expect(found.map(\.pid) == [901, 902])
-        #expect(found.map(\.viaGateway) == [true, false])
-    }
-
     @Test func readsSingleDigitDaysPaddedWithSpaces() throws {
         let calendar = try #require(ServerProcess.parse(ps, uid: 501, deployRoot: root).first { $0.pid == 102 })
         let parts = Calendar(identifier: .gregorian).dateComponents([.day, .hour, .minute], from: calendar.started)

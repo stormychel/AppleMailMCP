@@ -80,7 +80,7 @@ if [ "$identity" != "-" ]; then
 fi
 # The bundled Mach-Os each keep a fixed identifier, which is what a privacy grant
 # attaches to, so a grant survives updates. Node's V8 needs JIT under the hardened
-# runtime; the helper needs the Calendars entitlement for EventKit to ask at all.
+# runtime; the helpers need the Calendars (and Reminders) entitlements for EventKit to ask at all.
 server="$bundle/Contents/Resources/server"
 if [ -d "$server" ]; then
   sign --identifier com.stormychel.applemailmcp.node --entitlements "$here/node.entitlements" "$server/bin/node"

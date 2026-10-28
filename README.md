@@ -22,6 +22,8 @@ Built in stages. **Stages 1–3 are shipped**: read-only search over Mail's SQLi
 
 **Notes ships as a fifth** (`applenotes`) over `NoteStore.sqlite`, read-only. Like Messages its wedge is a decoder: note bodies are gzipped protobuf, so SQL alone reaches only titles and a short snippet. See [Notes](#notes).
 
+The servers listen on no network port: they talk to Claude over stdio on this Mac. (An earlier remote mode is [disabled](#remote-mode-disabled).)
+
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
 ## Install
@@ -550,7 +552,7 @@ Releases live under `~/.local/share/applemail/releases/<timestamp>-<sha>` and ar
 
 `app/` holds a small SwiftUI menu-bar app (#81). It doesn't run any servers itself; it watches and steers the ones Claude starts.
 
-- **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect. Servers started by GrokBotMCP's gateway (on the mini) are counted separately as "via GrokBotMCP" and never restarted from here (#86); restarting the gateway refreshes them.
+- **Servers:** for Mail, Calendar, Messages and Reminders, how many processes run from the deployed copy. It flags any started before the current release (old code), or before a switch they read last changed. **Restart** stops those, and Claude starts them again on next use. An open session may need `/mcp` to reconnect.
 - **Switches:** every switch, read from and written to `~/.config/applemail/config.json` (#80). Outgoing and irreversible ones are tagged. Only a literal `true` is shown as on, the same rule the servers use.
 - **Servers it ships with (#98):** the app carries its own copy of the servers under `Contents/Resources/server`: a pinned Node 24 LTS for Apple silicon, signed with Developer ID and the hardened runtime, the committed sources with production dependencies, and the calendar delete helper. On a Mac with no `deploy.sh` releases it points `~/.local/share/applemail/current` at that copy and registers Claude against `current/bin/node`, so a buyer needs no Node, Homebrew or checkout. After a Sparkle update it re-points the link, which flags servers still on the old code. A Mac that already has releases keeps them; the **Developer: run servers from the checkout** checkbox (shown only where a checkout exists) switches between the two.
 - **Access (#99):** each server, at startup, records which app started it (Claude Desktop, iTerm, …) and whether its store opened, in `~/.local/share/applemail/health/<server>--<app>.json`. No content, only the outcome; `APPLEMAIL_HEALTH_DIR=` turns it off, as the test suite and deploy do. The panel shows it per app, with **Fix** opening the Full Disk Access pane when an app is refused. Full Disk Access belongs to the app that starts the servers, so this is the only honest test of it.
@@ -607,7 +609,7 @@ Every switch can also be set once, for every registration, in `~/.config/applema
 }
 ```
 
-Claude Code, Claude Desktop and GrokBotMCP on the mini then all read the same file, instead of each registration carrying its own copy. The rules:
+Claude Code and Claude Desktop then read the same file, instead of each registration carrying its own copy. The rules:
 
 - **A set environment variable wins**, even an empty one. Existing `-e` registrations keep working, and the deploy smoke check still forces every switch off.
 - **Only `true` turns a switch on.** A missing, unreadable or malformed file leaves everything off.
@@ -622,11 +624,11 @@ Claude Code, Claude Desktop and GrokBotMCP on the mini then all read the same fi
 
 For development, point a project-scoped registration at the working tree instead — the repo ships a `.mcp.json` for exactly that, so running `claude` from inside this directory uses live source while the user-scoped registration stays on the deployed copy.
 
-**Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
+**Full Disk Access must be granted to the process that spawns the server, not to the server.** A child process inherits its parent's TCC grants, so it is your terminal for CLI use, or the Claude Code app, or the host app embedding it. Granting FDA to `node` itself does nothing here. Claude Desktop (below) and remote mode's LaunchAgent (see [Remote mode](#remote-mode)) are the exceptions. Without it every call fails with `EPERM` on the index rather than returning an empty mailbox.
 
 ### Claude Desktop
 
-These are stdio servers, so **there is no URL to give it**. Settings → Connectors → *Add custom connector* asks for an HTTPS address and is for remote servers only; it is the wrong door. Local servers are registered in Desktop's config file instead: Settings → Developer → *Edit Config*, which opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add `mcpServers` as a top-level key beside the existing `preferences`:
+These are stdio servers, so **there is no URL to give it**. Settings → Connectors → *Add custom connector* asks for an HTTPS address and is for remote servers only; it is the wrong door for Claude Desktop on this Mac. (A client on another machine can use it with [remote mode](#remote-mode)'s URL.) Local servers are registered in Desktop's config file instead: Settings → Developer → *Edit Config*, which opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add `mcpServers` as a top-level key beside the existing `preferences`:
 
 ```json
 "mcpServers": {
@@ -661,14 +663,14 @@ These are stdio servers, so **there is no URL to give it**. Settings → Connect
 Then quit Desktop fully (Cmd+Q) and reopen it; the servers appear under Connectors as type *Desktop*. Three things differ from the Claude Code registration:
 
 - **Absolute paths throughout.** A GUI app does not inherit the shell's `PATH`, so a bare `node` is not found, and `~` is not expanded in `args`.
-- **Full Disk Access goes to `node`, not to Claude Desktop.** This is the one case where the rule below is reversed. Desktop starts each server through its own `Contents/Helpers/disclaimer` wrapper, which gives up the app's TCC responsibility for the child, so the grant Claude holds is not inherited and `node` is judged on its own. Switch on `node` in System Settings → Privacy & Security → Full Disk Access (it is listed by its real path, `/opt/homebrew/Cellar/node/<version>/bin/node`, so a Homebrew upgrade of node needs the grant again). Until then every call fails with `EPERM` however Claude itself is set.
+- **Full Disk Access goes to `node`, not to Claude Desktop.** This is the case where the rule above is reversed. Desktop starts each server through its own `Contents/Helpers/disclaimer` wrapper, which gives up the app's TCC responsibility for the child, so the grant Claude holds is not inherited and `node` is judged on its own. Switch on `node` in System Settings → Privacy & Security → Full Disk Access (it is listed by its real path, `/opt/homebrew/Cellar/node/<version>/bin/node`, so a Homebrew upgrade of node needs the grant again). Until then every call fails with `EPERM` however Claude itself is set.
 - **The write switches are per client.** The `env` above is this client's own; setting `APPLEMAIL_ENABLE_WRITE=1` for Claude Code does nothing here, and the reverse. Mail stays read-only in Desktop until it is added to the `applemail` entry.
 
 Like Claude Code, Desktop should point at the deployed copy, not the working tree.
 
 ### Tools
 
-Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_read`, `mark_junk`, `move_to_mailbox` and `move_to_trash`. No send, reply or draft verb exists yet.
+Read-only unless `APPLEMAIL_ENABLE_WRITE=1`, which adds `flag_message`, `mark_read`, `mark_junk`, `move_to_mailbox` and `move_to_trash`. `compose_draft`, behind `APPLEMAIL_ENABLE_COMPOSE=1`, opens a filled-in window and you press Send. No send or reply verb exists.
 
 **Mail.app has to be open.** A write, and the read-only `bridge-check`, refuse when Mail is not running rather than launching it: a background agent starting Mail also starts a full sync. Set `APPLEMAIL_LAUNCH=1` to allow launching instead. A dry run never needs Mail. There is no way to ask macOS whether Automation is already permitted without prompting, so the first write of a session may sit on that prompt — the runner waits up to 10 minutes for it, and a denial is reported as such with where to grant it.
 
@@ -698,6 +700,12 @@ Measured on this Mac's store, read-only through the snapshot: a query matching n
 A zero-result search returns `"note": "…not found locally"`. That wording is deliberate and load-bearing: the local store holds only what is synced to this Mac, and an over-confident "no such email" is the failure that motivated the project.
 
 Mailbox names are matched in decoded *and* percent-encoded form, and in both NFC and NFD, so `mailbox: "Deleted Messages"` finds `imap://…/Deleted%20Messages` and `"Envoyés"` matches whichever normalisation Mail stored.
+
+## Remote mode (disabled)
+
+Remote mode (#109) served the five servers over HTTPS through Tailscale, for MCP clients that could not run them locally, such as Grok. It is disabled (#122): Grok Bot now runs on the Mac and uses the local servers like Claude does, so nothing here should be reachable from off the Mac. The code stays in `src/remote/`, `src/remote-server.ts` and `scripts/applemail-remote`, but the app does not ship it, `deploy.sh` does not start it, and both the server and the commands that start or expose it refuse to run unless `APPLEMAIL_REMOTE_ENABLE=1` is set.
+
+An install left from before takes itself down: its LaunchAgents call `run` and `apply-expose`, which now turn Tailscale exposure off and remove both agents. `scripts/applemail-remote uninstall`, from a checkout or a deployed release (the app does not carry the script), does the same by hand.
 
 ## Safety guarantees
 
@@ -747,7 +755,7 @@ The Mail write switch is not a defence here. `APPLEMAIL_ENABLE_WRITE` and the Me
 - **`create_event` works to the minute.** A start carrying non-zero seconds is refused rather than quietly rounded.
 - **Reminders: hashtags, recurrence rules and alarms are not surfaced.** They live in `ZREMCDOBJECT` behind numbered Core Data columns (`ZREMINDER3`, `ZREMINDER4`, …) whose names depend on the model version, and mapping them needs its own verification.
 - **Reminders list folders are not reported.** Groups are excluded from `list_reminder_lists`, and a list's parent folder is not named, since no folder exists on the development store to verify the column against.
-- **Reminders can only be created, not completed, edited or deleted.** Those change existing data and are a separate change. Creating needs an iCloud list, since the local-only accounts are not visible to AppleScript.
+- **Reminders can only be created locally, not completed, edited or deleted.** Those change existing data and are a separate change. Creating needs an iCloud list, since the local-only accounts are not visible to AppleScript.
 - **A Messages text search cannot use an index.** Matching happens after decoding `attributedBody`, so a text query scans (newest-first, early exit on the limit, ceiling 60,000 rows). `scanned`, `scanTruncated` and `exhausted` are reported on every call so a zero result is never mistaken for an exhausted archive.
 - **Only the message string is decoded from `attributedBody`**, not its attribute runs — so mentions, link previews and formatting ranges are not surfaced. `payload_data` (rich links, app messages) is not parsed at all.
 - **A fractional `message.date` would break paging rather than page wrongly.** The cursor carries the column verbatim and rejects a non-integer on the way back in. SQLite's INTEGER affinity means no value imagent writes can be one.

@@ -53,10 +53,13 @@ struct PanelView: View {
                     updates
                     permissions
                 }
+                // Clears the edge fade below, so the last card never sits under it.
+                .padding(.bottom, 14)
             }
             .scrollIndicators(.never)
             .frame(maxHeight: 700)
             .fixedSize(horizontal: false, vertical: true)
+            .scrollEdgeFade()
             if let message = model.message {
                 Text(message)
                     .font(.caption)
@@ -73,7 +76,7 @@ struct PanelView: View {
     private var licenseNotice: String? {
         switch model.licenseStatus {
         case .notRequired, .active: nil
-        case .unlicensed: "Not activated yet."
+        case .unlicensed: "Not activated yet. Add your license key to finish setting up."
         case .lapsed: "The license couldn't be checked for a month. Connect to the internet to check it."
         case .revoked(let reason): reason
         }
@@ -83,10 +86,7 @@ struct PanelView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 34, height: 34)
-                .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 16, weight: .semibold)))
+            AppMark(size: 34)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("AppleMailMCP").font(.headline)
@@ -124,18 +124,11 @@ struct PanelView: View {
                     let all = model.processes(of: kind)
                     ServerTile(
                         kind: kind,
-                        running: all.filter { !$0.viaGateway }.count,
-                        viaGateway: all.filter(\.viaGateway).count,
+                        running: all.count,
                         stale: all.filter(model.isStale).count,
                         switchChanged: model.pendingSwitchServers.contains(kind)
                     )
                 }
-            }
-            if model.gatewayStaleCount > 0 {
-                Label("GrokBotMCP's servers predate this release. Restart the gateway to update them.", systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -394,11 +387,13 @@ struct PanelView: View {
                 Button("License Agreement") { model.openDocument("EULA") }
                 Button("Privacy") { model.openDocument("Privacy") }
             } label: {
-                Label("More", systemImage: "ellipsis.circle").font(.caption)
+                Image(systemName: "ellipsis.circle").font(.caption)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help("Setup, help, diagnostics and more")
+            .accessibilityLabel("More")
             Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()
@@ -416,6 +411,42 @@ struct PanelView: View {
 }
 
 // MARK: - Building blocks
+
+/// The app's own icon, so the panel and the setup window match the Dock and Finder.
+/// A build run straight from SwiftPM has no bundle icon; it falls back to a drawn one.
+struct AppMark: View {
+    let size: CGFloat
+
+    private static let icon: NSImage? = Bundle.main.image(forResource: "AppIcon")
+
+    var body: some View {
+        if let icon = Self.icon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size, height: size)
+                .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: size * 0.46, weight: .semibold)))
+        }
+    }
+}
+
+extension View {
+    /// Fades the last few points of a scroll view, so content cut off at the bottom
+    /// reads as "more below" instead of ending mid-line.
+    func scrollEdgeFade(_ length: CGFloat = 14) -> some View {
+        mask(
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: length)
+            }
+        )
+    }
+}
 
 struct Section<Content: View>: View {
     let title: String
@@ -453,7 +484,6 @@ struct Section<Content: View>: View {
 private struct ServerTile: View {
     let kind: ServerKind
     let running: Int
-    var viaGateway = 0
     let stale: Int
     let switchChanged: Bool
 
@@ -463,7 +493,7 @@ private struct ServerTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 24, height: 24)
-                .background(Circle().fill(running + viaGateway == 0 ? Color.secondary.opacity(0.55) : dotColor))
+                .background(Circle().fill(running == 0 ? Color.secondary.opacity(0.55) : dotColor))
             VStack(alignment: .leading, spacing: 1) {
                 Text(kind.title).font(.callout.weight(.medium))
                 Text(status).font(.caption2).foregroundStyle(stale > 0 || switchChanged ? .orange : .secondary)
@@ -479,16 +509,13 @@ private struct ServerTile: View {
     private var dotColor: Color { stale > 0 || switchChanged ? .orange : .green }
 
     private var status: String {
-        if running == 0 && viaGateway > 0 { return "\(viaGateway) via GrokBotMCP" }
         if running == 0 { return "Idle" }
         if stale > 0 { return "\(stale) on old code" }
         if switchChanged { return "Switch changed" }
-        let own = running == 1 ? "1 running" : "\(running) running"
-        return viaGateway > 0 ? "\(own) · \(viaGateway) GrokBot" : own
+        return running == 1 ? "1 running" : "\(running) running"
     }
 
     private var help: String {
-        if running == 0 && viaGateway > 0 { return "Started by GrokBotMCP's gateway, which manages it. Restart here leaves it alone." }
         if running == 0 { return "Not running. Claude starts it when a session uses it." }
         if stale > 0 { return "Started before the current release. Restart to run the new code." }
         if switchChanged { return "Started before the config file changed. Restart to apply the switches." }

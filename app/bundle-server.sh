@@ -51,7 +51,9 @@ done
 lipo -create "${slices[@]}" -output "$dest/bin/node"
 cp "$(dirname "${slices[0]}")/../LICENSE" "$dest/bin/NODE-LICENSE"
 
-git -C "$repo" archive "$REF" src helpers package.json package-lock.json | tar -x -C "$dest"
+# Remote mode is disabled (#122): its server, CLI and EventKit helper stay out of the app.
+git -C "$repo" archive "$REF" src helpers/calendar-delete package.json package-lock.json \
+  ':(exclude)src/remote' ':(exclude)src/remote-server.ts' ':(exclude)src/remote-cli.ts' | tar -x -C "$dest"
 ( cd "$dest" && npm ci --omit=dev --ignore-scripts --silent >/dev/null 2>&1 ) || {
   echo "bundle-server: npm ci failed" >&2
   exit 1

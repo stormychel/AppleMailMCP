@@ -1,0 +1,585 @@
+#!/usr/bin/env bash
+#
+#  applemail-remote
+#  AppleMailMCP
+#
+#  Created by Michel Storms on 26/10/2026.
+#
+#  Control the remote server (src/remote-server.ts) and its Tailscale exposure
+#  (#113), ported from GrokBotMCP's bin/grokbot. The menu bar app calls this
+#  rather than reimplementing launchd or the server. Settings commands are
+#  handed to src/remote-cli.ts.
+#
+#  The token is never printed. The secret path is part of the MCP URL, which
+#  `url`, `status` and `doctor` show on this Mac. `token set` and `secret set` read from stdin and
+#  store in the login Keychain. `token rotate` generates a new token, stores
+#  it, restarts the server, and copies it to the clipboard.
+#
+
+set -euo pipefail
+umask 077
+
+# Follow a symlink to this file (npm's bin link), but keep the directories logical:
+# installed from ~/.local/share/applemail/current, the agents must keep pointing at
+# `current`, not at the release it resolves to today.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  link="$(readlink "$SELF")"
+  case "$link" in
+    /*) SELF="$link" ;;
+    *) SELF="$(dirname "$SELF")/$link" ;;
+  esac
+done
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+STATE="${APPLEMAIL_REMOTE_STATE_DIR:-$HOME/.local/state/applemail/remote}"
+KILL_SWITCH="${APPLEMAIL_REMOTE_KILL_SWITCH:-$HOME/.applemail-remote-off}"
+PORT="${APPLEMAIL_REMOTE_PORT:-8787}"
+NODE_BIN="${APPLEMAIL_REMOTE_NODE_BIN:-}"
+if [ -z "$NODE_BIN" ]; then
+  # The app's bundled server carries its own node; a deploy release uses Homebrew's.
+  if [ -x "$REPO/bin/node" ]; then
+    NODE_BIN="$REPO/bin/node"
+  elif [ -x /opt/homebrew/bin/node ]; then
+    NODE_BIN=/opt/homebrew/bin/node
+  else
+    NODE_BIN="$(command -v node || true)"
+  fi
+fi
+LABEL_GATEWAY="com.stormychel.applemailmcp.remote"
+LABEL_EXPOSE="com.stormychel.applemailmcp.remote-expose"
+AGENTS_DIR="${HOME}/Library/LaunchAgents"
+PLIST_GATEWAY="${AGENTS_DIR}/${LABEL_GATEWAY}.plist"
+PLIST_EXPOSE="${AGENTS_DIR}/${LABEL_EXPOSE}.plist"
+KEYCHAIN_SERVICE="applemail-remote"
+KEYCHAIN_TOKEN="bearer"
+KEYCHAIN_SECRET="secret-path"
+
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+
+# A disabled install taking itself down (#122, below) must not stop here: a node that
+# moved would otherwise leave its KeepAlive agent failing forever with Funnel still up.
+takedown=0
+if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ]; then
+  case "${1:-}" in run|apply-expose) takedown=1 ;; esac
+fi
+if [ "$takedown" -eq 0 ] && { [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; }; then
+  echo "node not found — set APPLEMAIL_REMOTE_NODE_BIN (Homebrew node is /opt/homebrew/bin/node)" >&2
+  exit 1
+fi
+
+cli() {
+  "$NODE_BIN" "$REPO/src/remote-cli.ts" "$@"
+}
+
+keychain_has() {
+  security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$1" >/dev/null 2>&1
+}
+
+token_present() {
+  [ -n "${APPLEMAIL_REMOTE_TOKEN:-}" ] && return 0
+  keychain_has "$KEYCHAIN_TOKEN"
+}
+
+secret_present() {
+  [ -n "${APPLEMAIL_REMOTE_SECRET_PATH:-}" ] && return 0
+  keychain_has "$KEYCHAIN_SECRET"
+}
+
+require_token() {
+  token_present && return 0
+  echo "bearer token missing. Generate one with: scripts/applemail-remote token rotate" >&2
+  exit 2
+}
+
+require_secret() {
+  secret_present && return 0
+  echo "secret path missing. Generate one with: scripts/applemail-remote secret rotate" >&2
+  exit 2
+}
+
+resolve_tailscale() {
+  # Set, it is the only candidate: a path that is not executable means no tailscale.
+  if [ -n "${APPLEMAIL_REMOTE_TAILSCALE_BIN:-}" ]; then
+    [ -x "$APPLEMAIL_REMOTE_TAILSCALE_BIN" ] && echo "$APPLEMAIL_REMOTE_TAILSCALE_BIN" || echo ""
+    return
+  fi
+  local candidate
+  for candidate in \
+    /opt/homebrew/bin/tailscale \
+    /usr/local/bin/tailscale \
+    /Applications/Tailscale.app/Contents/MacOS/Tailscale
+  do
+    if [ -x "$candidate" ]; then
+      echo "$candidate"
+      return
+    fi
+  done
+  command -v tailscale 2>/dev/null || echo ""
+}
+
+run_tailscale() {
+  local bin
+  bin="$(resolve_tailscale)"
+  if [ -z "$bin" ]; then
+    echo "tailscale not found — install it and bring this Mac onto your tailnet" >&2
+    # return, not exit: `run_tailscale … || true` must survive a missing tailscale
+    # (uninstall and `expose off` rely on that). Elsewhere set -e still stops the script.
+    return 1
+  fi
+  # Do not hand the server's secrets to the tailscale process.
+  env -u APPLEMAIL_REMOTE_TOKEN -u APPLEMAIL_REMOTE_SECRET_PATH "$bin" "$@"
+}
+
+gui_domain() {
+  echo "gui/$(id -u)"
+}
+
+hup_gateway() {
+  local pidfile="$STATE/gateway.pid"
+  if [ -f "$pidfile" ]; then
+    local pid
+    pid="$(tr -d '[:space:]' < "$pidfile")"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill -HUP "$pid" 2>/dev/null || true
+    fi
+  fi
+}
+
+restart_if_loaded() {
+  local domain
+  domain="$(gui_domain)"
+  if launchctl print "$domain/$LABEL_GATEWAY" >/dev/null 2>&1; then
+    launchctl kickstart -k "$domain/$LABEL_GATEWAY"
+  fi
+}
+
+render_plist() {
+  local template="$1" dest="$2"
+  sed \
+    -e "s|__REPO__|${REPO}|g" \
+    -e "s|__HOME__|${HOME}|g" \
+    -e "s|__STATE__|${STATE}|g" \
+    -e "s|__PORT__|${PORT}|g" \
+    "$template" >"$dest"
+  chmod 644 "$dest"
+}
+
+install_agents() {
+  require_secret
+  require_token
+  if launchctl print "$(gui_domain)/com.grokbotmcp.gateway" >/dev/null 2>&1; then
+    echo "GrokBotMCP's gateway is still loaded and holds the port. Run: scripts/applemail-remote import-grokbot" >&2
+    exit 2
+  fi
+  mkdir -p "$AGENTS_DIR"
+  render_plist "$REPO/launchd/${LABEL_GATEWAY}.plist.template" "$PLIST_GATEWAY"
+  render_plist "$REPO/launchd/${LABEL_EXPOSE}.plist.template" "$PLIST_EXPOSE"
+  local domain
+  domain="$(gui_domain)"
+  launchctl bootout "$domain/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+  launchctl bootout "$domain/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+  launchctl bootstrap "$domain" "$PLIST_GATEWAY"
+  launchctl bootstrap "$domain" "$PLIST_EXPOSE"
+  launchctl enable "$domain/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+  launchctl enable "$domain/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+  echo "launch agents installed for $domain"
+}
+
+uninstall_agents() {
+  local domain
+  # Nothing would keep the exposure applied once the agents are gone, so take it down first.
+  printf 'off\n' >"$STATE/expose.mode"
+  apply_off
+  domain="$(gui_domain)"
+  launchctl bootout "$domain/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+  launchctl bootout "$domain/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+  rm -f "$PLIST_GATEWAY" "$PLIST_EXPOSE"
+  echo "launch agents removed and Tailscale exposure turned off (settings, state, audit log and Keychain items kept)"
+}
+
+start_gateway() {
+  require_secret
+  require_token
+  if [ ! -f "$PLIST_GATEWAY" ]; then
+    install_agents
+    return 0
+  fi
+  local domain
+  domain="$(gui_domain)"
+  if launchctl print "$domain/$LABEL_GATEWAY" >/dev/null 2>&1; then
+    launchctl kickstart -k "$domain/$LABEL_GATEWAY"
+  else
+    launchctl bootstrap "$domain" "$PLIST_GATEWAY"
+  fi
+  echo "remote server start requested"
+}
+
+stop_gateway() {
+  launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+  if [ -f "$STATE/gateway.pid" ]; then
+    local pid
+    pid="$(tr -d '[:space:]' < "$STATE/gateway.pid")"
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    rm -f "$STATE/gateway.pid"
+  fi
+  echo "remote server stopped"
+}
+
+expose_matches() {
+  local status
+  status="$(run_tailscale serve status --json 2>/dev/null || true)"
+  printf '%s' "$status" | cli expose-check "$1" "$PORT"
+}
+
+# `serve reset` and `funnel reset` clear every Serve/Funnel entry on this Mac, not
+# only this port, as GrokBotMCP's did. Don't share Tailscale Serve with another service.
+apply_off() {
+  local status
+  status="$(run_tailscale serve status --json 2>/dev/null || true)"
+  # An empty or failed status is not proof that nothing is exposed: reset anyway.
+  if [ -z "$status" ] || ! printf '%s' "$status" | cli expose-check off "$PORT"; then
+    run_tailscale funnel reset >/dev/null 2>&1 || true
+    run_tailscale serve reset >/dev/null 2>&1 || true
+  fi
+  echo "expose: off"
+}
+
+apply_serve() {
+  require_token
+  require_secret
+  if ! expose_matches serve; then
+    run_tailscale funnel reset >/dev/null 2>&1 || true
+    run_tailscale serve reset >/dev/null 2>&1 || true
+    run_tailscale serve --bg --yes "http://127.0.0.1:${PORT}" || return 1
+  fi
+  echo "expose: serve (tailnet only)"
+}
+
+apply_funnel() {
+  require_token
+  require_secret
+  if ! expose_matches funnel; then
+    run_tailscale serve reset >/dev/null 2>&1 || true
+    run_tailscale funnel reset >/dev/null 2>&1 || true
+    run_tailscale funnel --bg --yes "http://127.0.0.1:${PORT}" || return 1
+  fi
+  echo "expose: funnel (public HTTPS)"
+}
+
+apply_expose() {
+  local mode="off"
+  if [ -f "$STATE/expose.mode" ]; then
+    mode="$(tr -d '[:space:]' < "$STATE/expose.mode")"
+  fi
+  case "$mode" in
+    funnel) apply_funnel ;;
+    serve) apply_serve ;;
+    *) apply_off ;;
+  esac
+}
+
+set_expose() {
+  local mode="$1"
+  case "$mode" in
+    off|serve|funnel) ;;
+    *)
+      echo "expose mode must be off, serve or funnel" >&2
+      exit 2
+      ;;
+  esac
+  if [ "$mode" != "off" ]; then
+    require_token
+    require_secret
+  fi
+  printf '%s\n' "$mode" >"$STATE/expose.mode"
+  chmod 600 "$STATE/expose.mode"
+  apply_expose
+}
+
+store_item() {
+  local account="$1" value="$2" label="$3"
+  # -A lets any process running as you read the item while the keychain is
+  # unlocked, which is what lets node and the menu bar app read it without a
+  # prompt. -w briefly places the value in the security process arguments,
+  # visible to other processes of yours. Both are carried over from GrokBotMCP.
+  security add-generic-password -U -A -s "$KEYCHAIN_SERVICE" -a "$account" -l "$label" -w "$value" >/dev/null
+}
+
+token_set() {
+  local token
+  IFS= read -r token || true
+  if [ "${#token}" -lt 16 ] || [ "${#token}" -gt 512 ]; then
+    echo "refusing a token shorter than 16 or longer than 512 characters" >&2
+    exit 2
+  fi
+  store_item "$KEYCHAIN_TOKEN" "$token" "AppleMailMCP remote bearer token"
+  echo "token stored in the login Keychain (service ${KEYCHAIN_SERVICE})"
+}
+
+token_rotate() {
+  local token
+  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to rotate the token" >&2; exit 1; }
+  token="$(openssl rand -hex 32 | tr -d '[:space:]')"
+  if ! printf '%s' "$token" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "refusing to store a token that is not 32 bytes of hex" >&2
+    exit 1
+  fi
+  store_item "$KEYCHAIN_TOKEN" "$token" "AppleMailMCP remote bearer token"
+  restart_if_loaded || { echo "token stored; restart failed. Start the server so it reads the new token." >&2; exit 1; }
+  if ! command -v pbcopy >/dev/null 2>&1; then
+    echo "token rotated and stored in the login Keychain; clipboard unavailable"
+    return 0
+  fi
+  if ! printf '%s' "$token" | pbcopy; then
+    echo "token stored; clipboard copy failed. Use Copy token once the Keychain is unlocked." >&2
+    exit 1
+  fi
+  echo "token rotated, stored in the login Keychain, and copied to the clipboard"
+}
+
+secret_valid() {
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_-]{16,128}$'
+}
+
+secret_set() {
+  local secret
+  IFS= read -r secret || true
+  if ! secret_valid "$secret"; then
+    echo "the secret path must be 16–128 characters of [A-Za-z0-9_-]" >&2
+    exit 2
+  fi
+  store_item "$KEYCHAIN_SECRET" "$secret" "AppleMailMCP remote secret path"
+  restart_if_loaded || true
+  echo "secret path stored in the login Keychain (service ${KEYCHAIN_SERVICE})"
+}
+
+secret_rotate() {
+  local secret
+  command -v openssl >/dev/null 2>&1 || { echo "openssl is required to rotate the secret path" >&2; exit 1; }
+  secret="$(openssl rand -hex 16 | tr -d '[:space:]')"
+  store_item "$KEYCHAIN_SECRET" "$secret" "AppleMailMCP remote secret path"
+  restart_if_loaded || true
+  echo "secret path rotated. The MCP URL changed: update every client (scripts/applemail-remote url)."
+}
+
+import_grokbot() {
+  local from="${1:-}" old_state="$HOME/.local/state/grokbotmcp" domain old_plist value
+  domain="$(gui_domain)"
+  old_plist="$AGENTS_DIR/com.grokbotmcp.gateway.plist"
+  if [ -z "$from" ] && [ -f "$old_plist" ]; then
+    from="$(plutil -extract WorkingDirectory raw -o - "$old_plist" 2>/dev/null || true)"
+  fi
+
+  # Find both secrets before changing anything, so a failed import leaves GrokBotMCP running.
+  local token secret=""
+  token="$(security find-generic-password -s grokbotmcp -a bearer -w 2>/dev/null || true)"
+  if [ -n "$from" ] && [ -f "$from/.env" ]; then
+    secret="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?GROKBOT_SECRET_PATH[[:space:]]*=[[:space:]]*["'\'']?([A-Za-z0-9_-]+)["'\'']?[[:space:]]*(#.*)?$/\2/p' "$from/.env" | tail -1)"
+  fi
+  if [ -z "$token" ] || [ "${#token}" -lt 16 ]; then
+    echo "no GrokBotMCP token under Keychain service grokbotmcp (unlock the login keychain at the Mac). Nothing changed." >&2
+    exit 2
+  fi
+  if [ "${#token}" -gt 512 ]; then
+    echo "GrokBotMCP's token is longer than 512 characters, which the remote server refuses. Nothing changed." >&2
+    exit 2
+  fi
+  if [ -z "$secret" ] || ! secret_valid "$secret"; then
+    echo "no GrokBotMCP secret path found${from:+ in $from/.env}. Pass the checkout: import-grokbot <dir>. Nothing changed." >&2
+    exit 2
+  fi
+
+  # Without a colon: an empty APPLEMAIL_CONFIG means no config file, as in src/config.ts.
+  local config="${APPLEMAIL_CONFIG-$HOME/.config/applemail/config.json}"
+  if [ -n "$config" ] && [ -f "$config" ]; then
+    local backup="$config.before-grokbot-import"
+    [ -e "$backup" ] && backup="$backup.$(date +%Y%m%d%H%M%S)"
+    cp -p "$config" "$backup"
+    echo "backed up $config to $backup"
+  fi
+  cli import-grokbot "$old_state"
+  if [ -f "$old_state/expose.mode" ]; then
+    cp "$old_state/expose.mode" "$STATE/expose.mode"
+    chmod 600 "$STATE/expose.mode"
+    echo "expose mode: $(tr -d '[:space:]' < "$STATE/expose.mode")"
+  fi
+
+  # Copied straight from one Keychain item to the other; never printed.
+  store_item "$KEYCHAIN_TOKEN" "$token" "AppleMailMCP remote bearer token"
+  echo "token: copied from Keychain service grokbotmcp"
+  store_item "$KEYCHAIN_SECRET" "$secret" "AppleMailMCP remote secret path"
+  echo "secret path: copied from $from/.env, so the MCP URL is unchanged"
+  token=""
+  secret=""
+  if [ -n "$from" ] && [ -f "$from/.env" ] && grep -Eq '^[[:space:]]*GROKBOT_PORT=' "$from/.env"; then
+    echo "note: GrokBotMCP's .env sets GROKBOT_PORT. Set APPLEMAIL_REMOTE_PORT to the same value if Funnel points at it."
+  fi
+
+  # Stop GrokBotMCP's agents and set their plists aside; renaming them back undoes it.
+  local label
+  for label in com.grokbotmcp.gateway com.grokbotmcp.expose; do
+    launchctl bootout "$domain/$label" >/dev/null 2>&1 || true
+    if [ -f "$AGENTS_DIR/$label.plist" ]; then
+      local aside="$AGENTS_DIR/$label.plist.disabled"
+      [ -e "$aside" ] && aside="$aside.$(date +%Y%m%d%H%M%S)"
+      mv "$AGENTS_DIR/$label.plist" "$aside"
+      echo "stopped $label (plist renamed to $(basename "$aside"))"
+    fi
+  done
+  echo "next: scripts/applemail-remote install"
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/applemail-remote <command>
+
+  run                 Foreground server (what the LaunchAgent runs)
+  install             Install server + expose LaunchAgents and start them
+  uninstall           Remove LaunchAgents (keeps settings, state, audit, Keychain)
+  start               Start the server via launchd
+  stop                Stop the server
+  expose off|serve|funnel
+                      off, tailnet-only Serve, or public Funnel
+  apply-expose        Re-apply the saved expose mode (LaunchAgent)
+  status [--json]     Server, backends, Funnel, URL
+  doctor              status plus local checks
+  url                 Print the MCP URL (not the token)
+  backend <name> on|off
+                      mail, cal, reminders, msg, notes — applied live
+  write <cal|reminders|mail|compose> on|off
+                      Remote writes. Off until you turn them on, and
+                      independent of the read toggles and of the local
+                      switches. Messages stays read-only.
+  write allow <cal|reminders> <names>
+                      Comma-separated calendar or list names. Empty string
+                      clears the list (writes may then touch all of them).
+  links <mail|messages> on|off
+                      Keep URLs in that source's message tools. Off until you
+                      turn it on. Messages links do nothing while Messages
+                      read is off.
+  links allow <mail|messages> <names>
+                      Comma-separated sender emails or domains. Empty string
+                      clears the list (every link may then be exposed).
+  hide-deleted on|off Leave Trash / Deleted Messages / Bin out of
+                      mail search and threads (default on)
+  build-eventkit      Build the EventKit helper for Calendar and Reminders writes
+  off / on            Kill switch (503 after a valid token)
+  audit [N] [--json]  Recent audit lines, secrets stripped
+  logs                Follow the server log
+  token set           Read a token from stdin into the Keychain
+  token rotate        New 32-byte token, Keychain, restart, clipboard
+  token present       Exit 0 when a token is stored (prints nothing secret)
+  secret set          Read a secret path from stdin into the Keychain
+  secret rotate       New secret path (changes the MCP URL)
+  import-grokbot [<GrokBotMCP checkout>]
+                      Copy GrokBotMCP's toggles, expose mode, token and secret
+                      path, then stop its LaunchAgents
+USAGE
+}
+
+cmd="${1:-status}"
+shift || true
+
+# Disabled (#122): nothing ships or installs remote mode any more. Commands that
+# start or expose it refuse unless APPLEMAIL_REMOTE_ENABLE=1; the ones that stop,
+# remove or inspect it still work, so an existing install can be taken down.
+if [ "$takedown" -eq 1 ]; then
+  case "$cmd" in
+    run|apply-expose)
+      # An install from before keeps calling these from its LaunchAgents. Take it
+      # down instead of refusing, or KeepAlive respawns a refused gateway forever and
+      # Funnel stays published with nothing left to reapply or remove it. The plists
+      # go first and the calling agent is booted out last, since that ends this script.
+      echo "remote mode is disabled (#122); removing this install's LaunchAgents and exposure" >&2
+      mkdir -p "$STATE"
+      printf 'off\n' >"$STATE/expose.mode"
+      apply_off || true
+      rm -f "$PLIST_GATEWAY" "$PLIST_EXPOSE"
+      if [ "$cmd" = run ]; then
+        launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+        launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+      else
+        launchctl bootout "$(gui_domain)/$LABEL_GATEWAY" >/dev/null 2>&1 || true
+        launchctl bootout "$(gui_domain)/$LABEL_EXPOSE" >/dev/null 2>&1 || true
+      fi
+      exit 0 ;;
+  esac
+fi
+case "$cmd" in
+  install|start|expose|on|import-grokbot)
+    if [ "${APPLEMAIL_REMOTE_ENABLE:-}" != "1" ] && ! { [ "$cmd" = expose ] && [ "${1:-}" = off ]; }; then
+      echo "remote mode is disabled (#122). Set APPLEMAIL_REMOTE_ENABLE=1 to use $cmd anyway." >&2
+      exit 2
+    fi ;;
+esac
+
+case "$cmd" in
+  run)
+    require_secret
+    require_token
+    cd "$REPO"
+    exec "$NODE_BIN" "$REPO/src/remote-server.ts"
+    ;;
+  install) install_agents ;;
+  uninstall) uninstall_agents ;;
+  start) start_gateway ;;
+  stop) stop_gateway ;;
+  expose) set_expose "${1:-}" ;;
+  apply-expose) apply_expose ;;
+  status) cli status "$@" ;;
+  doctor) cli doctor ;;
+  url)
+    cli status --json | "$NODE_BIN" -e '
+      let s=""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => {
+        const r = JSON.parse(s);
+        if (!r.publicUrl) { console.error("MCP URL unavailable"); process.exit(1); }
+        console.log(r.publicUrl);
+        console.log("header: Authorization: Bearer <token in Keychain>");
+      });
+    '
+    ;;
+  backend|write|links|hide-deleted)
+    cli "$cmd" "$@"
+    hup_gateway
+    ;;
+  build-eventkit) "$REPO/helpers/eventkit-bridge/build.sh" ;;
+  off)
+    touch "$KILL_SWITCH"
+    echo "kill switch ON — authenticated requests get 503 until 'applemail-remote on'"
+    ;;
+  on)
+    rm -f "$KILL_SWITCH"
+    echo "kill switch off"
+    ;;
+  audit) cli audit "$@" ;;
+  logs)
+    touch "$STATE/gateway.log" "$STATE/gateway.err.log"
+    tail -f "$STATE/gateway.log" "$STATE/gateway.err.log"
+    ;;
+  token)
+    case "${1:-}" in
+      set) token_set ;;
+      rotate) token_rotate ;;
+      present)
+        if token_present; then echo "token: present"; exit 0; fi
+        echo "token: missing"
+        exit 1
+        ;;
+      *) echo "usage: scripts/applemail-remote token set | token rotate | token present" >&2; exit 2 ;;
+    esac
+    ;;
+  secret)
+    case "${1:-}" in
+      set) secret_set ;;
+      rotate) secret_rotate ;;
+      *) echo "usage: scripts/applemail-remote secret set | secret rotate" >&2; exit 2 ;;
+    esac
+    ;;
+  import-grokbot) import_grokbot "${1:-}" ;;
+  -h|--help|help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
