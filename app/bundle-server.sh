@@ -57,6 +57,7 @@ git -C "$repo" archive "$REF" src helpers package.json package-lock.json | tar -
   exit 1
 }
 "$dest/helpers/calendar-delete/build.sh" "$dest/helpers/calendar-delete/build" >/dev/null
+"$dest/helpers/eventkit-bridge/build.sh" "$dest/helpers/eventkit-bridge/build" >/dev/null
 
 # What the app's header shows for the bundled servers, in place of a release directory's name.
 sha="$(git -C "$repo" rev-parse --short "$REF")"

@@ -239,8 +239,12 @@ if command -v swiftc >/dev/null 2>&1; then
   say "building the calendar delete helper"
   "$staging/helpers/calendar-delete/build.sh" >/dev/null 2>&1 \
     || printf 'deploy: warning: the calendar delete helper did not build; delete_event will refuse until it does\n' >&2
+  # The remote server's Calendar and Reminders writes (#111), off by default too.
+  say "building the remote EventKit helper"
+  "$staging/helpers/eventkit-bridge/build.sh" >/dev/null 2>&1 \
+    || printf 'deploy: warning: the remote EventKit helper did not build; remote Calendar and Reminders writes will refuse until it does\n' >&2
 else
-  printf 'deploy: warning: no swiftc, so the calendar delete helper was not built\n' >&2
+  printf 'deploy: warning: no swiftc, so the calendar delete and remote EventKit helpers were not built\n' >&2
 fi
 
 if [ "$SKIP_TESTS" -eq 0 ]; then

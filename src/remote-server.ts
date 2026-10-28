@@ -10,8 +10,10 @@
 //  a mandatory bearer token are the only way through. Backends are this
 //  repo's own stdio servers; which of them are on is re-read from the
 //  "remote" section of the config file, so the menu bar can toggle them
-//  without a restart. Mail and Messages links are off until that section
-//  turns them on. The local "switches" never apply here.
+//  without a restart. Calendar and Reminders writes are gateway tools through
+//  the EventKit helper, off until that section enables them. Mail and
+//  Messages links are off until it turns them on. The local "switches" never
+//  apply here.
 //
 
 import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
@@ -30,12 +32,16 @@ import {
 import { createAudit } from "./remote/audit.ts";
 import { loadSecretPath, loadToken, secretIsStrong, tokenIsStrong, unsetSecrets } from "./remote/auth.ts";
 import { readDesired, type Desired } from "./remote/desired.ts";
+import { createEventKitClient, eventKitBin } from "./remote/eventkit.ts";
 import { readOptions } from "./remote/options.ts";
 import { listQualified, qualify, type ExposedTool, type ToolClient } from "./remote/dispatch.ts";
 import { listLinkTools } from "./remote/link-tools.ts";
 import { readLinks } from "./remote/links.ts";
 import { routeCall } from "./remote/route.ts";
 import { readRemoteSettings } from "./remote/settings.ts";
+import { readAliases } from "./remote/store-ids.ts";
+import { listDefaultTools, listWriteTools } from "./remote/write-tools.ts";
+import { readWrites } from "./remote/writes.ts";
 import { createFront } from "./remote/front.ts";
 import { BACKENDS, backendScript, exposeTools, scrubEnv, type BackendKey, type BackendSpec } from "./remote/policy.ts";
 import { Slots, TokenBucket } from "./remote/ratelimit.ts";
@@ -122,6 +128,7 @@ async function main(): Promise<void> {
   const maxConcurrent = num("APPLEMAIL_REMOTE_MAX_CONCURRENT", 4);
   const maxBodyBytes = num("APPLEMAIL_REMOTE_MAX_BODY_BYTES", 512 * 1024);
   const toolTimeoutMs = num("APPLEMAIL_REMOTE_TOOL_TIMEOUT_MS", 60_000);
+  const eventkit = createEventKitClient(eventKitBin(), toolTimeoutMs);
   const startedAt = new Date().toISOString();
 
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -344,13 +351,15 @@ async function main(): Promise<void> {
         });
       }
       const settings = readRemoteSettings();
+      const writes = readWrites(settings);
       const links = readLinks(settings);
+      const exposedKeys = [...new Set(exposed.map((tool) => tool.key))];
       const server = new Server(
         { name: "applemail-remote", version: VERSION },
         { capabilities: { tools: {} } },
       );
       server.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: [...listQualified(exposed), ...listLinkTools(links)],
+        tools: [...listQualified(exposed), ...listDefaultTools(exposedKeys), ...listWriteTools(writes), ...listLinkTools(links)],
       }));
       server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const args = (request.params.arguments ?? {}) as Record<string, unknown>;
@@ -358,12 +367,15 @@ async function main(): Promise<void> {
         return (await routeCall({
           name: request.params.name,
           args,
+          writes,
           links,
+          eventkit,
           exposed,
           clients,
           audit,
           timeoutMs: toolTimeoutMs,
           hideDeleted,
+          lookup: (needle, kind) => readAliases(home(), needle, kind),
         })) as never;
       });
       const transport = new StreamableHTTPServerTransport({

@@ -99,7 +99,7 @@ test("a config file that exists but does not parse turns every remote source off
   }
 });
 
-test("the remote server answers 404 without the secrets and lists only read tools, whatever the local switches say", async (t) => {
+test("the remote server answers 404 without the secrets and lists only what the remote section allows, whatever the local switches say", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "remote-home-"));
   const config = join(home, "config.json");
   // Every local switch on, in the file and in the parent environment. None of it may reach the endpoint.
@@ -107,7 +107,10 @@ test("the remote server answers 404 without the secrets and lists only read tool
     config,
     JSON.stringify({
       switches: { APPLEMAIL_ENABLE_WRITE: true, APPLEMAIL_ENABLE_COMPOSE: true },
-      remote: { sources: { mail: true, cal: false, reminders: false, msg: false, notes: false } },
+      remote: {
+        sources: { mail: true, cal: false, reminders: false, msg: false, notes: false },
+        writes: { cal: true, reminders: false },
+      },
     }),
   );
   const port = await freePort();
@@ -147,7 +150,17 @@ test("the remote server answers 404 without the secrets and lists only read tool
 
   const listed = (await (await rpc(port, "tools/list", {})).json()) as { result: { tools: Array<{ name: string }> } };
   const names = listed.result.tools.map((tool) => tool.name).sort();
-  assert.deepEqual(names, ["mail.get_message", "mail.get_thread", "mail.list_accounts", "mail.list_mailboxes", "mail.search_mail"]);
+  // Remote Calendar write is on, so its gateway tools are listed; nothing else writes.
+  assert.deepEqual(names, [
+    "cal.create_event",
+    "cal.delete_event",
+    "cal.update_event",
+    "mail.get_message",
+    "mail.get_thread",
+    "mail.list_accounts",
+    "mail.list_mailboxes",
+    "mail.search_mail",
+  ]);
 
   const status = JSON.parse(readFileSync(join(home, "state", "status.json"), "utf8"));
   const mail = status.backends.find((item: { key: string }) => item.key === "mail");
