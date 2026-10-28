@@ -90,6 +90,7 @@ test("runtime status rejects secret keys and accepts a normal snapshot", () => {
         up: true,
         tools: ["mail.search_mail"],
         withheld: ["delete_all_events"],
+        mode: "read",
         errorType: null,
       },
     ],

@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { exposeTools, isWriteToolName, scrubEnv, selectTool } from "../src/remote/policy.ts";
+import { backendMode, childEnv, exposeTools, isWriteToolName, mailGrantFor, scrubEnv, selectTool } from "../src/remote/policy.ts";
 
 const read = { readOnlyHint: true as const };
 
@@ -75,4 +75,42 @@ test("child env turns off AppleMailMCP's shared switch file, whatever the parent
   assert.equal(scrubEnv({ HOME: "/Users/michelstorms" }).APPLEMAIL_CONFIG, "");
   // A path in the gateway's own env must not reach the backends either.
   assert.equal(scrubEnv({ HOME: "/Users/michelstorms", APPLEMAIL_CONFIG: "/tmp/on.json" }).APPLEMAIL_CONFIG, "");
+});
+
+test("mail write tools pass only with the matching remote grant, and never for another backend", () => {
+  const writes = { readOnlyHint: false as const };
+  const tools = [
+    { name: "search_mail", annotations: read, inputSchema: {} },
+    { name: "flag_message", annotations: writes, inputSchema: {} },
+    { name: "move_to_trash", annotations: writes, inputSchema: {} },
+    { name: "compose_draft", annotations: writes, inputSchema: {} },
+  ];
+  const none = exposeTools("mail", tools);
+  assert.deepEqual(none.exposed.map((tool) => tool.name), ["search_mail"]);
+  const write = exposeTools("mail", tools, { write: true, compose: false });
+  assert.deepEqual(write.exposed.map((tool) => tool.name), ["search_mail", "flag_message", "move_to_trash"]);
+  assert.deepEqual(write.withheld, ["compose_draft"]);
+  const compose = exposeTools("mail", tools, { write: false, compose: true });
+  assert.deepEqual(compose.exposed.map((tool) => tool.name), ["search_mail", "compose_draft"]);
+  const elsewhere = exposeTools("cal", [{ name: "flag_message", annotations: writes, inputSchema: {} }], {
+    write: true,
+    compose: true,
+  });
+  assert.deepEqual(elsewhere.exposed, []);
+  assert.equal(mailGrantFor("mail", "delete_message"), null);
+});
+
+test("only the mail child gets write flags, and only the ones granted", () => {
+  const parent = { HOME: "/Users/x", PATH: "/bin", APPLEMAIL_ENABLE_WRITE: "1", APPLEMAIL_ENABLE_COMPOSE: "1" };
+  assert.equal(childEnv("mail", parent).APPLEMAIL_ENABLE_WRITE, undefined);
+  assert.equal(childEnv("mail", parent).APPLEMAIL_ENABLE_COMPOSE, undefined);
+  const write = childEnv("mail", parent, { write: true, compose: false });
+  assert.equal(write.APPLEMAIL_ENABLE_WRITE, "1");
+  assert.equal(write.APPLEMAIL_ENABLE_COMPOSE, undefined);
+  assert.equal(write.APPLEMAIL_CONFIG, "");
+  const cal = childEnv("cal", parent, { write: true, compose: true });
+  assert.equal(Object.keys(cal).some((key) => /ENABLE/.test(key)), false);
+  assert.equal(backendMode("mail", { write: true, compose: true }), "write+compose");
+  assert.equal(backendMode("mail", { write: false, compose: false }), "read");
+  assert.equal(backendMode("cal", { write: true, compose: true }), "read");
 });

@@ -3,7 +3,8 @@
 //  AppleMailMCP
 //
 //  Calendar and Reminders write tools. They are registered only while that
-//  source's write toggle is on. Mail and Messages are not in this list.
+//  source's write toggle is on. Mail writes are the mail server's own tools
+//  (policy.ts, #112), and Messages has none.
 //  Argument checks and the allowlist run before EventKit is called. The read
 //  backends never see these calls.
 //

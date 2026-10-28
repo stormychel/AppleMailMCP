@@ -25,6 +25,7 @@ import {
   type LinksConfig,
 } from "../src/remote/links.ts";
 import { redactToolResult } from "../src/remote/redact.ts";
+import { DEFAULT_WRITES } from "../src/remote/writes.ts";
 import { routeCall } from "../src/remote/route.ts";
 
 const MAGIC = "https://booking.example/confirm?token=AAAAAAAAAAAAAAAAAAAAAAAA";
@@ -74,7 +75,7 @@ async function call(
   return routeCall({
     name,
     args,
-    writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
+    writes: { ...DEFAULT_WRITES, calendars: [], lists: [] },
     links: config,
     eventkit: neverEventKit(),
     exposed: [
@@ -308,7 +309,7 @@ test("mail.get_links returns hrefs for one message and does not return the body"
     const idle = (await routeCall({
       name: "mail.get_links",
       args: { messageId: "m-9" },
-      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
+      writes: { ...DEFAULT_WRITES, calendars: [], lists: [] },
       links: DEFAULT_LINKS,
       eventkit: neverEventKit(),
       exposed: [{ key: "mail", label: "Mail", name: "get_message", inputSchema: { type: "object", properties: { id: {} } } }],
@@ -322,7 +323,7 @@ test("mail.get_links returns hrefs for one message and does not return the body"
     const result = (await routeCall({
       name: "mail.get_links",
       args: { messageId: "m-9" },
-      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
+      writes: { ...DEFAULT_WRITES, calendars: [], lists: [] },
       links: links({ mail: true }),
       eventkit: neverEventKit(),
       exposed: [
@@ -372,12 +373,13 @@ test("mail.get_links forwards an integer id when get_message expects one", async
       inputSchema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] },
     },
   ];
+  const writes = { ...DEFAULT_WRITES, calendars: [], lists: [] };
   const callWith = async (messageId: unknown) => {
     const seen: { args?: Record<string, unknown> } = {};
     const result = (await routeCall({
       name: "mail.get_links",
       args: { messageId },
-      writes: { cal: false, reminders: false, calendars: [], lists: [], calendarsValid: true, listsValid: true },
+      writes,
       links: links({ mail: true }),
       eventkit: neverEventKit(),
       exposed,

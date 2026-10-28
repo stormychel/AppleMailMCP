@@ -2,8 +2,8 @@
 //  writes.ts
 //  AppleMailMCP
 //
-//  Calendar and Reminders write switches. They are independent of the read
-//  toggles and they default off. Nothing in the environment can turn them on:
+//  Calendar, Reminders and Mail write switches, plus Mail compose on its own
+//  (#112). They are independent of the read toggles and they default off. Nothing in the environment can turn them on:
 //  only the "writes" section of the remote settings, which the menu bar and
 //  the remote CLI update.
 //  An empty allowlist means every calendar or list. A corrupt allowlist fails
@@ -12,11 +12,15 @@
 
 import type { RemoteSettings } from "./settings.ts";
 
-export type WriteTarget = "cal" | "reminders";
+export type WriteTarget = "cal" | "reminders" | "mail" | "compose";
 
 export type WriteConfig = {
   cal: boolean;
   reminders: boolean;
+  /** The mail server's flag, mark read/junk and move tools. */
+  mail: boolean;
+  /** compose_draft, on its own switch as it is locally. */
+  compose: boolean;
   calendars: string[];
   lists: string[];
   calendarsValid: boolean;
@@ -26,6 +30,8 @@ export type WriteConfig = {
 export const DEFAULT_WRITES: WriteConfig = {
   cal: false,
   reminders: false,
+  mail: false,
+  compose: false,
   calendars: [],
   lists: [],
   calendarsValid: true,
@@ -43,6 +49,13 @@ export function canonicalWriteTarget(name: string): WriteTarget | null {
     case "reminders":
     case "reminder":
       return "reminders";
+    case "mail":
+    case "email":
+      return "mail";
+    case "compose":
+    case "draft":
+    case "drafts":
+      return "compose";
     default:
       return null;
   }
@@ -103,6 +116,8 @@ export function parseWrites(text: string | null): WriteConfig {
   return {
     cal: record.cal === true,
     reminders: record.reminders === true,
+    mail: record.mail === true,
+    compose: record.compose === true,
     calendars: calendars ?? [],
     lists: lists ?? [],
     calendarsValid: calendars !== null,
@@ -114,7 +129,7 @@ export function readWrites(settings: RemoteSettings): WriteConfig {
   return parseWrites(settings.section("writes"));
 }
 
-export const WRITES_FALLBACK = { cal: false, reminders: false, calendars: [], lists: [] } as const;
+export const WRITES_FALLBACK = { cal: false, reminders: false, mail: false, compose: false, calendars: [], lists: [] } as const;
 
 export function assertCanEnable(config: WriteConfig, target: WriteTarget): void {
   if (target === "cal" && !config.calendarsValid) {
@@ -129,7 +144,7 @@ export function setWrite(current: WriteConfig, name: string, enabled: boolean): 
   const key = canonicalWriteTarget(name);
   if (!key) {
     throw new Error(
-      `unknown write target "${name}" (expected cal or reminders). Mail and Messages stay read-only.`,
+      `unknown write target "${name}" (expected cal, reminders, mail or compose). Messages stays read-only.`,
     );
   }
   return { ...current, [key]: enabled };
@@ -146,8 +161,11 @@ export function setAllowlist(current: WriteConfig, name: string, names: readonly
   const key = canonicalWriteTarget(name);
   if (!key) {
     throw new Error(
-      `unknown write target "${name}" (expected cal or reminders). Mail and Messages stay read-only.`,
+      `unknown write target "${name}" (expected cal or reminders). Messages stays read-only.`,
     );
+  }
+  if (key === "mail" || key === "compose") {
+    throw new Error("Mail writes have no allowlist; the toggle is the whole control.");
   }
   if (names.length > MAX_ENTRIES) {
     throw new Error(`allowlist accepts at most ${MAX_ENTRIES} names`);

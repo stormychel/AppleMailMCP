@@ -9,7 +9,10 @@
 //  read the shared switch file.
 //
 //  Calendar and Reminders writes are not backend tools. The gateway registers
-//  them itself, and only while that source's write toggle is on.
+//  them itself, and only while that source's write toggle is on. Mail writes
+//  are the mail server's own tools (#112): its write and compose flags are
+//  passed to that one child only while the matching remote toggle is on, and
+//  each tool is let through by name, against its own allowlist below.
 //
 
 export type BackendKey = "mail" | "cal" | "reminders" | "msg" | "notes";
@@ -83,6 +86,36 @@ const WRITE_VERBS = new Set([
   "share",
 ]);
 
+// The mail server's write tools, exposed only while remote Mail write is on.
+export const MAIL_WRITE_TOOLS: readonly string[] = [
+  "flag_message",
+  "mark_read",
+  "mark_junk",
+  "move_to_mailbox",
+  "move_to_trash",
+];
+
+// compose_draft, on its own toggle as it is locally.
+export const MAIL_COMPOSE_TOOLS: readonly string[] = ["compose_draft"];
+
+export type MailGrants = { write: boolean; compose: boolean };
+
+export const NO_GRANTS: MailGrants = { write: false, compose: false };
+
+/** Which mail write grant a tool needs, or null for a tool that is not a mail write. */
+export function mailGrantFor(key: string, name: string): keyof MailGrants | null {
+  if (key !== "mail") return null;
+  if (MAIL_WRITE_TOOLS.includes(name)) return "write";
+  if (MAIL_COMPOSE_TOOLS.includes(name)) return "compose";
+  return null;
+}
+
+/** A short name for the flags a backend child was started with, so reconcile can see a change. */
+export function backendMode(key: string, grants: MailGrants): string {
+  if (key !== "mail") return "read";
+  return [grants.write ? "write" : "", grants.compose ? "compose" : ""].filter(Boolean).join("+") || "read";
+}
+
 export function isWriteToolName(name: string): boolean {
   const parts = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   return parts.some((part) => WRITE_VERBS.has(part));
@@ -99,11 +132,13 @@ export function selectTool(key: string, tool: { name: string; annotations?: { re
 export function exposeTools(
   key: string,
   tools: ToolSummary[],
+  grants: MailGrants = NO_GRANTS,
 ): { exposed: ToolSummary[]; withheld: string[] } {
   const exposed: ToolSummary[] = [];
   const withheld: string[] = [];
   for (const tool of tools) {
-    if (selectTool(key, tool)) exposed.push(tool);
+    const grant = mailGrantFor(key, tool.name);
+    if (grant ? grants[grant] : selectTool(key, tool)) exposed.push(tool);
     else withheld.push(tool.name);
   }
   return { exposed, withheld };
@@ -149,6 +184,18 @@ export function scrubEnv(source: NodeJS.ProcessEnv): Record<string, string> {
     if (/ENABLE_WRITE|_WRITE$/i.test(key)) continue;
     out[key] = value;
   }
+  return out;
+}
+
+/**
+ * scrubEnv plus, for the mail child only, the write and compose flags the
+ * remote toggles grant. Every other backend gets scrubEnv unchanged.
+ */
+export function childEnv(key: string, source: NodeJS.ProcessEnv, grants: MailGrants = NO_GRANTS): Record<string, string> {
+  const out = scrubEnv(source);
+  if (key !== "mail") return out;
+  if (grants.write) out.APPLEMAIL_ENABLE_WRITE = "1";
+  if (grants.compose) out.APPLEMAIL_ENABLE_COMPOSE = "1";
   return out;
 }
 

@@ -99,43 +99,33 @@ test("a config file that exists but does not parse turns every remote source off
   }
 });
 
-test("the remote server answers 404 without the secrets and lists only what the remote section allows, whatever the local switches say", async (t) => {
+type Started = { home: string; config: string; port: number; child: ChildProcess };
+
+async function startRemote(t: { after(fn: () => void): void }, config: Record<string, unknown>, extraEnv: Record<string, string> = {}): Promise<Started> {
   const home = mkdtempSync(join(tmpdir(), "remote-home-"));
-  const config = join(home, "config.json");
-  // Every local switch on, in the file and in the parent environment. None of it may reach the endpoint.
-  writeFileSync(
-    config,
-    JSON.stringify({
-      switches: { APPLEMAIL_ENABLE_WRITE: true, APPLEMAIL_ENABLE_COMPOSE: true },
-      remote: {
-        sources: { mail: true, cal: false, reminders: false, msg: false, notes: false },
-        writes: { cal: true, reminders: false },
-      },
-    }),
-  );
+  const path = join(home, "config.json");
+  writeFileSync(path, JSON.stringify(config));
   const port = await freePort();
-  let child: ChildProcess | null = null;
-  t.after(() => {
-    child?.kill("SIGTERM");
-    rmSync(home, { recursive: true, force: true });
-  });
   // Started through a symlink, as npm's applemail-remote-mcp bin would be.
   const link = join(home, "applemail-remote-mcp");
   symlinkSync(join(process.cwd(), "src/remote-server.ts"), link);
-  child = spawn(process.execPath, [link], {
+  const child = spawn(process.execPath, [link], {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: home,
-      APPLEMAIL_CONFIG: config,
+      APPLEMAIL_CONFIG: path,
       APPLEMAIL_REMOTE_TOKEN: TOKEN,
       APPLEMAIL_REMOTE_SECRET_PATH: SECRET,
       APPLEMAIL_REMOTE_PORT: String(port),
       APPLEMAIL_REMOTE_STATE_DIR: join(home, "state"),
       APPLEMAIL_REMOTE_KILL_SWITCH: join(home, "off"),
-      APPLEMAIL_ENABLE_WRITE: "1",
-      APPLEMAIL_ENABLE_COMPOSE: "1",
+      ...extraEnv,
     },
     stdio: ["ignore", "ignore", "pipe"],
+  });
+  t.after(() => {
+    child.kill("SIGTERM");
+    rmSync(home, { recursive: true, force: true });
   });
   await waitFor(async () => {
     try {
@@ -144,29 +134,46 @@ test("the remote server answers 404 without the secrets and lists only what the 
       return false;
     }
   }, 15_000);
+  return { home, config: path, port, child };
+}
+
+async function toolNames(port: number): Promise<string[]> {
+  const listed = (await (await rpc(port, "tools/list", {})).json()) as { result: { tools: Array<{ name: string }> } };
+  return listed.result.tools.map((tool) => tool.name).sort();
+}
+
+function mailStatus(home: string): { mode: string; withheld: string[] } {
+  const status = JSON.parse(readFileSync(join(home, "state", "status.json"), "utf8"));
+  return status.backends.find((item: { key: string }) => item.key === "mail");
+}
+
+const MAIL_READ = ["mail.get_message", "mail.get_thread", "mail.list_accounts", "mail.list_mailboxes", "mail.search_mail"];
+
+test("the remote server answers 404 without the secrets and lists only what the remote section allows, whatever the local switches say", async (t) => {
+  // Every local switch on, in the file and in the parent environment. None of it may reach the endpoint.
+  const { home, port } = await startRemote(
+    t,
+    {
+      switches: { APPLEMAIL_ENABLE_WRITE: true, APPLEMAIL_ENABLE_COMPOSE: true },
+      remote: {
+        sources: { mail: true, cal: false, reminders: false, msg: false, notes: false },
+        writes: { cal: true, reminders: false },
+      },
+    },
+    { APPLEMAIL_ENABLE_WRITE: "1", APPLEMAIL_ENABLE_COMPOSE: "1" },
+  );
 
   assert.equal((await rpc(port, "tools/list", {}, "wrong-token-0123456789")).status, 404);
   assert.equal((await rpc(port, "tools/list", {}, TOKEN, "wrong-secret-0123456789")).status, 404);
 
-  const listed = (await (await rpc(port, "tools/list", {})).json()) as { result: { tools: Array<{ name: string }> } };
-  const names = listed.result.tools.map((tool) => tool.name).sort();
   // Remote Calendar write is on, so its gateway tools are listed; nothing else writes.
-  assert.deepEqual(names, [
-    "cal.create_event",
-    "cal.delete_event",
-    "cal.update_event",
-    "mail.get_message",
-    "mail.get_thread",
-    "mail.list_accounts",
-    "mail.list_mailboxes",
-    "mail.search_mail",
-  ]);
+  assert.deepEqual(await toolNames(port), ["cal.create_event", "cal.delete_event", "cal.update_event", ...MAIL_READ]);
 
-  const status = JSON.parse(readFileSync(join(home, "state", "status.json"), "utf8"));
-  const mail = status.backends.find((item: { key: string }) => item.key === "mail");
   // The backend itself never registered a write tool: it read no switch file and got no write flag.
+  const mail = mailStatus(home);
   assert.deepEqual(mail.withheld, []);
-  assert.equal(JSON.stringify(status).includes(TOKEN), false);
+  assert.equal(mail.mode, "read");
+  assert.equal(readFileSync(join(home, "state", "status.json"), "utf8").includes(TOKEN), false);
 
   const refused = (await (await rpc(port, "tools/call", { name: "mail.move_to_trash", arguments: {} })).json()) as {
     result: { isError?: boolean };
@@ -175,4 +182,30 @@ test("the remote server answers 404 without the secrets and lists only what the 
 
   writeFileSync(join(home, "off"), "");
   assert.equal((await rpc(port, "tools/list", {})).status, 503);
+});
+
+test("remote Mail write restarts the mail child with its flag, and turning it off hides the tools again", async (t) => {
+  const { home, config, port } = await startRemote(t, {
+    remote: {
+      sources: { mail: true, cal: false, reminders: false, msg: false, notes: false },
+      writes: { mail: true },
+    },
+  });
+  const writeTools = ["mail.flag_message", "mail.mark_junk", "mail.mark_read", "mail.move_to_mailbox", "mail.move_to_trash"];
+  assert.deepEqual(await toolNames(port), [...writeTools, ...MAIL_READ].sort());
+  assert.equal(mailStatus(home).mode, "write");
+
+  const listed = (await (await rpc(port, "tools/list", {})).json()) as {
+    result: { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> };
+  };
+  assert.equal(listed.result.tools.find((tool) => tool.name === "mail.move_to_trash")?.annotations?.readOnlyHint, false);
+
+  // Compose on as well: the child comes back with both flags, compose_draft listed.
+  patchRemoteSection("writes", {}, (raw) => (raw.compose = true), { APPLEMAIL_CONFIG: config });
+  assert.deepEqual(await toolNames(port), [...writeTools, "mail.compose_draft", ...MAIL_READ].sort());
+  assert.equal(mailStatus(home).mode, "write+compose");
+
+  patchRemoteSection("writes", {}, (raw) => Object.assign(raw, { mail: false, compose: false }), { APPLEMAIL_CONFIG: config });
+  assert.deepEqual(await toolNames(port), MAIL_READ);
+  assert.equal(mailStatus(home).mode, "read");
 });

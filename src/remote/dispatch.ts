@@ -2,7 +2,8 @@
 //  dispatch.ts
 //  AppleMailMCP
 //
-//  Tool calls against the exposed, read-only list. Results are redacted
+//  Tool calls against the exposed list: read tools, plus the mail server's
+//  write tools while a remote Mail toggle grants them. Results are redacted
 //  before they are returned. Mail and Messages link toggles can keep URLs in
 //  the message tools; every other call strips credential links as before.
 //  The audit line records keys, sizes and redaction counts — never argument
@@ -20,6 +21,9 @@ export type ExposedTool = {
   name: string;
   description?: string;
   inputSchema: unknown;
+  /** Set for a mail write tool: the remote toggle it needs, and the backend's own annotations. */
+  grant?: "write" | "compose";
+  annotations?: Record<string, unknown>;
 };
 
 export type ToolClient = {
@@ -34,14 +38,23 @@ export function listQualified(exposed: readonly ExposedTool[]): Array<{
   name: string;
   description: string;
   inputSchema: unknown;
-  annotations: { readOnlyHint: true };
+  annotations: Record<string, unknown>;
 }> {
   return exposed.map((tool) => ({
     name: qualify(tool.key, tool.name),
     description: `[${tool.label}] ${tool.description ?? ""}`.trim(),
     inputSchema: tool.inputSchema,
-    annotations: { readOnlyHint: true as const },
+    // A write tool keeps the backend's own hints, with readOnlyHint forced off.
+    annotations: tool.grant ? { ...tool.annotations, readOnlyHint: false } : { readOnlyHint: true },
   }));
+}
+
+/** Drop mail write tools whose remote toggle is off now, whatever the backend was started with. */
+export function grantedTools(
+  exposed: readonly ExposedTool[],
+  grants: { write: boolean; compose: boolean },
+): ExposedTool[] {
+  return exposed.filter((tool) => !tool.grant || grants[tool.grant]);
 }
 
 function idsFromArgs(tool: string, args: Record<string, unknown>): string[] {
@@ -83,6 +96,20 @@ async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
   }
 }
 
+/** The message ids a mail write names: `id` for most tools, `ids` (up to 50) for move_to_trash. */
+function writeTargets(args: Record<string, unknown> | undefined): Record<string, unknown> {
+  const isId = (value: unknown): value is string | number =>
+    (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && value.length > 0);
+  const out: Record<string, unknown> = {};
+  if (isId(args?.id)) out.targetId = String(args.id).slice(0, 64);
+  if (Array.isArray(args?.ids)) {
+    const ids = args.ids.filter(isId).map((value) => String(value).slice(0, 64));
+    out.targetIds = ids;
+    out.count = ids.length;
+  }
+  return out;
+}
+
 export type DispatchOptions = {
   /** When omitted, deleted mail is hidden. Pass false to include it. */
   hideDeleted?: boolean;
@@ -122,6 +149,8 @@ export async function dispatchCall(
     backend: match.label,
     tool,
     argKeys: Object.keys(args ?? {}),
+    // A mail write names the messages it touched, as Calendar and Reminders writes do. Never the other arguments.
+    ...(match.grant ? writeTargets(args) : {}),
   });
 
   const rawArgs = args ?? {};
