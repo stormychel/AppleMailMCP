@@ -57,6 +57,7 @@ struct PanelView: View {
             .scrollIndicators(.never)
             .frame(maxHeight: 700)
             .fixedSize(horizontal: false, vertical: true)
+            .scrollEdgeFade()
             if let message = model.message {
                 Text(message)
                     .font(.caption)
@@ -73,7 +74,7 @@ struct PanelView: View {
     private var licenseNotice: String? {
         switch model.licenseStatus {
         case .notRequired, .active: nil
-        case .unlicensed: "Not activated yet."
+        case .unlicensed: "Not activated yet. Add your license key to finish setting up."
         case .lapsed: "The license couldn't be checked for a month. Connect to the internet to check it."
         case .revoked(let reason): reason
         }
@@ -83,10 +84,7 @@ struct PanelView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 34, height: 34)
-                .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 16, weight: .semibold)))
+            AppMark(size: 34)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text("AppleMailMCP").font(.headline)
@@ -387,11 +385,12 @@ struct PanelView: View {
                 Button("License Agreement") { model.openDocument("EULA") }
                 Button("Privacy") { model.openDocument("Privacy") }
             } label: {
-                Label("More", systemImage: "ellipsis.circle").font(.caption)
+                Image(systemName: "ellipsis.circle")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .help("Setup, help, diagnostics and more")
             Spacer()
             Button("Check now", systemImage: "arrow.triangle.2.circlepath") {
                 model.refresh()
@@ -409,6 +408,42 @@ struct PanelView: View {
 }
 
 // MARK: - Building blocks
+
+/// The app's own icon, so the panel and the setup window match the Dock and Finder.
+/// A build run straight from SwiftPM has no bundle icon; it falls back to a drawn one.
+struct AppMark: View {
+    let size: CGFloat
+
+    private static let icon: NSImage? = Bundle.main.image(forResource: "AppIcon")
+
+    var body: some View {
+        if let icon = Self.icon {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: size, height: size)
+                .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: size * 0.46, weight: .semibold)))
+        }
+    }
+}
+
+extension View {
+    /// Fades the last few points of a scroll view, so content cut off at the bottom
+    /// reads as "more below" instead of ending mid-line.
+    func scrollEdgeFade(_ length: CGFloat = 14) -> some View {
+        mask(
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: length)
+            }
+        )
+    }
+}
 
 struct Section<Content: View>: View {
     let title: String

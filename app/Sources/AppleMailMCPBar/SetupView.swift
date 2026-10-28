@@ -21,10 +21,7 @@ struct SetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(colors: [.blue, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 44, height: 44)
-                    .overlay(Image(systemName: "tray.full.fill").foregroundStyle(.white).font(.system(size: 20, weight: .semibold)))
+                AppMark(size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Set up AppleMailMCP").font(.title2.weight(.semibold))
                     Text("A few steps, and Claude can read your Mail, Calendar, Messages, Reminders and Notes. Everything stays on this Mac.")
