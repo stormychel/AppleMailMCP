@@ -28,6 +28,8 @@ final class Model {
     var registering = false
     var health: [Health.Report] = []
     var licenseStatus: License.Status = .notRequired
+    /// The remote server (#114), polled by its own section while that is open.
+    let remote = RemoteModel()
     var activating = false
     @ObservationIgnored private var recheckingLicense = false
     /// A failed re-check (offline) is tried again hourly, not on every refresh.
@@ -233,7 +235,7 @@ final class Model {
         Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
     }
 
-    /// The gateway's servers on old code: refreshed by restarting GrokBotMCP, not from here.
+    /// The remote server's servers on old code: refreshed by restarting it, not from here.
     var gatewayStaleCount: Int {
         guard let release else { return 0 }
         return processes.filter { $0.viaGateway && $0.started < wholeSecond(release.deployed) }.count

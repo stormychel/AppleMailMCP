@@ -60,7 +60,7 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
     let pid: Int32
     let kind: ServerKind
     let started: Date
-    /// Started by GrokBotMCP's gateway rather than by Claude (#86). The gateway does not
+    /// Started by the remote server (#114), or GrokBotMCP's gateway before it, rather than by Claude (#86). The gateway does not
     /// start a backend again when it exits, so these are never signalled from here.
     var viaGateway = false
 
@@ -106,7 +106,7 @@ struct ServerProcess: Identifiable, Hashable, Sendable {
             else { continue }
             guard let started = lstart.date(from: fields[3...7].joined(separator: " ")) else { continue }
             let parent = commands[ppid] ?? ""
-            found.append(ServerProcess(pid: pid, kind: kind, started: started, viaGateway: parent.contains("/GrokBotMCP/")))
+            found.append(ServerProcess(pid: pid, kind: kind, started: started, viaGateway: parent.contains("/GrokBotMCP/") || parent.contains("/src/remote-server.ts")))
         }
         return found
     }

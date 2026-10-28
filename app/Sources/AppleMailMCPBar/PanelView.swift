@@ -50,6 +50,7 @@ struct PanelView: View {
                     if !model.registrations.isEmpty { claude }
                     access
                     switches
+                    RemoteSection(remote: model.remote)
                     updates
                     permissions
                 }
@@ -132,7 +133,7 @@ struct PanelView: View {
                 }
             }
             if model.gatewayStaleCount > 0 {
-                Label("GrokBotMCP's servers predate this release. Restart the gateway to update them.", systemImage: "info.circle")
+                Label("Servers the remote server started predate this release. Restart it to update them.", systemImage: "info.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -479,16 +480,16 @@ private struct ServerTile: View {
     private var dotColor: Color { stale > 0 || switchChanged ? .orange : .green }
 
     private var status: String {
-        if running == 0 && viaGateway > 0 { return "\(viaGateway) via GrokBotMCP" }
+        if running == 0 && viaGateway > 0 { return "\(viaGateway) via remote" }
         if running == 0 { return "Idle" }
         if stale > 0 { return "\(stale) on old code" }
         if switchChanged { return "Switch changed" }
         let own = running == 1 ? "1 running" : "\(running) running"
-        return viaGateway > 0 ? "\(own) · \(viaGateway) GrokBot" : own
+        return viaGateway > 0 ? "\(own) · \(viaGateway) remote" : own
     }
 
     private var help: String {
-        if running == 0 && viaGateway > 0 { return "Started by GrokBotMCP's gateway, which manages it. Restart here leaves it alone." }
+        if running == 0 && viaGateway > 0 { return "Started by the remote server (or GrokBotMCP's gateway), which manages it. Restart here leaves it alone." }
         if running == 0 { return "Not running. Claude starts it when a session uses it." }
         if stale > 0 { return "Started before the current release. Restart to run the new code." }
         if switchChanged { return "Started before the config file changed. Restart to apply the switches." }
