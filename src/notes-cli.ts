@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 15/10/2026.
 //
 
+import "./node-check.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { getNote, listNoteFolders, searchNotes } from "./notes/notes.ts";
 import { openNotesSession } from "./notes/session.ts";

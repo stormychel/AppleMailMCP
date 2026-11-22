@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 26/08/2026.
 //
 
+import "./node-check.ts";
 import { getEvent, listCalendars, searchEvents } from "./calendar/events.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { openCalendarSession } from "./calendar/session.ts";

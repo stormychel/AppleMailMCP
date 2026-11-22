@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 09/09/2026.
 //
 
+import "./node-check.ts";
 import { fenceBody, markUntrusted, untrustedNonce, MESSAGES_NOTICE, MESSAGES_TAG } from "./untrusted.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";

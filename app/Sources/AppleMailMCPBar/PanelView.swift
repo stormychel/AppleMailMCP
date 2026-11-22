@@ -95,8 +95,24 @@ struct PanelView: View {
                 Text(releaseLine).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Spacer(minLength: 8)
-            StatusBadge(state: overall)
+            StatusBadge(state: overall, action: badgeAction?.run, help: badgeAction?.help)
         }
+    }
+
+    /// What clicking the header badge does (#88), the same as the button further down.
+    private var badgeAction: (run: () -> Void, help: String)? {
+        if let updater, let version = updater.availableVersion, updater.canCheck {
+            // The app first: the new build relaunches with its own panel, which then offers the deploy.
+            return ({ updater.checkForUpdates() }, "Download and install AppleMailMCP \(version), then relaunch.")
+        }
+        if model.release == nil || model.deploying { return nil }
+        if model.needsRestart {
+            return ({ model.restartServers() }, "Stop servers running old code or old switches. Claude starts them again on next use.")
+        }
+        if case .behind = model.update, model.source != .bundled {
+            return ({ model.deploy() }, "Deploy origin/main with deploy.sh, as the Deploy button does.")
+        }
+        return nil
     }
 
     private var releaseLine: String {
@@ -109,7 +125,9 @@ struct PanelView: View {
     }
 
     private var overall: StatusBadge.State {
+        if updater?.availableVersion != nil { return .attention("App update") }
         if model.release == nil { return .off("Not installed") }
+        if model.deploying { return .attention("Deploying…") }
         if model.needsRestart { return .attention("Restart needed") }
         if case .behind = model.update { return .attention("Server update") }
         return .ok("Current")
@@ -623,6 +641,10 @@ struct StatusBadge: View {
     }
 
     let state: State
+    /// Set when the badge can act on what it reports (#88); it then becomes a button.
+    var action: (() -> Void)? = nil
+    var help: String? = nil
+    @SwiftUI.State private var hovering = false
 
     var body: some View {
         let (text, color): (String, Color) = switch state {
@@ -630,12 +652,23 @@ struct StatusBadge: View {
         case .attention(let text): (text, .orange)
         case .off(let text): (text, .secondary)
         }
-        HStack(spacing: 5) {
+        let label = HStack(spacing: 5) {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(text).font(.caption.weight(.medium))
+            if action != nil {
+                Image(systemName: "arrow.right.circle.fill").font(.caption2).foregroundStyle(color)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Capsule().fill(color.opacity(0.13)))
+        .background(Capsule().fill(color.opacity(hovering ? 0.26 : 0.13)))
+        if let action {
+            Button(action: action) { label }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help(help ?? "")
+        } else {
+            label
+        }
     }
 }

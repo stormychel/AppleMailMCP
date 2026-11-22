@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 09/09/2026.
 //
 
+import "./node-check.ts";
 import { parseDateInput } from "./format.ts";
 import {
   decodeCursor,

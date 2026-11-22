@@ -141,11 +141,15 @@ case "$ACTION" in
     exit 0
     ;;
   register)
-    printf 'claude mcp add applemail -s user -- node %s/%s\n' "$CURRENT" "$SERVER_REL"
-    printf 'claude mcp add applecalendar -s user -- node %s/%s\n' "$CURRENT" "$CALENDAR_SERVER_REL"
-    printf 'claude mcp add applemessages -s user -- node %s/%s\n' "$CURRENT" "$MESSAGES_SERVER_REL"
-    printf 'claude mcp add applereminders -s user -- node %s/%s\n' "$CURRENT" "$REMINDERS_SERVER_REL"
-    printf 'claude mcp add applenotes -s user -- node %s/%s\n' "$CURRENT" "$NOTES_SERVER_REL"
+    # An absolute node, never the bare one on PATH (#128): /opt/homebrew/bin/node is a
+    # link brew can repoint at an older keg (node@22), which the servers refuse.
+    node_bin=/opt/homebrew/opt/node/bin/node
+    [ -x "$node_bin" ] || node_bin="$(command -v node || echo node)"
+    printf 'claude mcp add applemail -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$SERVER_REL"
+    printf 'claude mcp add applecalendar -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$CALENDAR_SERVER_REL"
+    printf 'claude mcp add applemessages -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$MESSAGES_SERVER_REL"
+    printf 'claude mcp add applereminders -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$REMINDERS_SERVER_REL"
+    printf 'claude mcp add applenotes -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$NOTES_SERVER_REL"
     printf '\n(remove the old registrations first: claude mcp remove applemail -s user)\n'
     printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     printf '(reminder writes stay off unless APPLEREM_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'

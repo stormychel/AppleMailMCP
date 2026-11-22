@@ -78,12 +78,20 @@ private struct MenuBarLabel: View {
 
 /// Sparkle, when the build carries a feed and a public key; without them there is
 /// nothing to check against, so the panel shows no app-update row at all.
+/// It is the updater's delegate too (#88), so a background check that finds a new
+/// version can turn the header badge into "App update".
 @MainActor
-final class AppUpdater {
-    private let controller: SPUStandardUpdaterController
+@Observable
+final class AppUpdater: NSObject, SPUUpdaterDelegate {
+    @ObservationIgnored private var controller: SPUStandardUpdaterController!
+    /// The version a check found and that is not installed yet, if any.
+    private(set) var availableVersion: String?
 
-    private init() {
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    private override init() {
+        super.init()
+        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+        controller.startUpdater()
+        controller.updater.checkForUpdatesInBackground()
     }
 
     static func makeIfConfigured() -> AppUpdater? {
@@ -95,7 +103,24 @@ final class AppUpdater {
 
     var canCheck: Bool { controller.updater.canCheckForUpdates }
 
+    /// Sparkle's own flow: it shows the update, downloads, installs and relaunches.
     func checkForUpdates() { controller.checkForUpdates(nil) }
+
+    // Sparkle calls its delegate on the main thread, hence assumeIsolated.
+    nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        let version = item.displayVersionString
+        MainActor.assumeIsolated { availableVersion = version }
+    }
+
+    nonisolated func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        MainActor.assumeIsolated { availableVersion = nil }
+    }
+
+    /// A skipped version stops being offered, so the badge lets it go too. "Later" keeps it.
+    nonisolated func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        guard choice == .skip else { return }
+        MainActor.assumeIsolated { availableVersion = nil }
+    }
 }
 
 @MainActor
