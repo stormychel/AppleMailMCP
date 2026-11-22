@@ -12,6 +12,7 @@
 //  request, so nothing here restarts anything.
 //
 
+import "./node-check.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 

@@ -457,7 +457,7 @@ enum Registrations {
     /// running session rewrites. The same command deploy.sh --register prints.
     private static func registerInCode(_ kinds: [ServerKind]) throws {
         guard let claude = claudeCLI() else { throw RegistrationError.noClaude }
-        let node = bundledNode() ?? "node"
+        let node = bundledNode() ?? nodePath() ?? "node"
         for kind in kinds {
             let script = "\(Paths.current.path)/\(kind.script)"
             let (ok, output) = try runReporting(claude, ["mcp", "add", kind.registrationName, "-s", "user", "--", node, script])
@@ -518,7 +518,8 @@ enum Registrations {
     }
 
     static func nodePath() -> String? {
-        ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        // The keg path first (#128): /opt/homebrew/bin/node can be relinked to an older node@ keg.
+        ["/opt/homebrew/opt/node/bin/node", "/opt/homebrew/bin/node", "/usr/local/bin/node"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     enum RegistrationError: LocalizedError {

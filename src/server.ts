@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
+import "./node-check.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
