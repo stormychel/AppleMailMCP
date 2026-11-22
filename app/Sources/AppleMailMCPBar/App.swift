@@ -106,12 +106,19 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     /// Sparkle's own flow: it shows the update, downloads, installs and relaunches.
     func checkForUpdates() { controller.checkForUpdates(nil) }
 
+    // Sparkle calls its delegate on the main thread, hence assumeIsolated.
     nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         let version = item.displayVersionString
         MainActor.assumeIsolated { availableVersion = version }
     }
 
     nonisolated func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        MainActor.assumeIsolated { availableVersion = nil }
+    }
+
+    /// A skipped version stops being offered, so the badge lets it go too. "Later" keeps it.
+    nonisolated func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        guard choice == .skip else { return }
         MainActor.assumeIsolated { availableVersion = nil }
     }
 }
