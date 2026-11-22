@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
+import { fenceBody, markUntrusted, untrustedNonce, REMINDERS_NOTICE, REMINDERS_TAG } from "./untrusted.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -56,12 +57,12 @@ export function createRemindersServer(
     try {
       session = sessionFactory();
       const result = await fn(session);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(markUntrusted(result as object, REMINDERS_NOTICE), null, 2) }] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
         isError: true,
-        content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }, REMINDERS_NOTICE), null, 2) }],
       };
     } finally {
       session?.close();
@@ -137,7 +138,11 @@ export function createRemindersServer(
       },
       annotations: READ_ONLY,
     },
-    async (args) => withSession((session) => getReminder(session, args.id)),
+    async (args) =>
+      withSession((session) => {
+        const reminder = getReminder(session, args.id);
+        return { ...reminder, notes: fenceBody(reminder.notes, untrustedNonce(), REMINDERS_TAG) };
+      }),
   );
 
   // Registered, not merely refused: with the gate off the tool is absent from
