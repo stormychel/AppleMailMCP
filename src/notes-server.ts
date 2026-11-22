@@ -7,6 +7,7 @@
 //
 
 import "./node-check.ts";
+import { fenceBody, markUntrusted, untrustedNonce, NOTES_NOTICE, NOTES_TAG } from "./untrusted.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -46,12 +47,12 @@ export function createNotesServer(
     try {
       session = sessionFactory();
       const result = fn(session);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(markUntrusted(result as object, NOTES_NOTICE), null, 2) }] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
         isError: true,
-        content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }, NOTES_NOTICE), null, 2) }],
       };
     } finally {
       session?.close();
@@ -135,7 +136,10 @@ export function createNotesServer(
       annotations: READ_ONLY,
     },
     async (args) =>
-      withSession((session) => getNote(session, args.id, { offset: args.offset, maxChars: args.maxChars })),
+      withSession((session) => {
+        const note = getNote(session, args.id, { offset: args.offset, maxChars: args.maxChars });
+        return { ...note, body: fenceBody(note.body, untrustedNonce(), NOTES_TAG) };
+      }),
   );
 
   return server;

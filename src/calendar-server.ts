@@ -7,6 +7,7 @@
 //
 
 import "./node-check.ts";
+import { fenceBody, markUntrusted, untrustedNonce, CALENDAR_NOTICE, CALENDAR_TAG } from "./untrusted.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -63,7 +64,7 @@ export function createCalendarServer(
     try {
       session = sessionFactory();
       const result = await fn(session);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(markUntrusted(result as object, CALENDAR_NOTICE), null, 2) }] };
     } catch (error) {
       return errorEnvelope(error);
     } finally {
@@ -128,7 +129,11 @@ export function createCalendarServer(
       },
       annotations: READ_ONLY,
     },
-    async (args) => withSession((session) => getEvent(session.index, args.id)),
+    async (args) =>
+      withSession((session) => {
+        const event = getEvent(session.index, args.id);
+        return { ...event, notes: fenceBody(event.notes, untrustedNonce(), CALENDAR_TAG) };
+      }),
   );
 
   // Registered, not merely refused: with the gate off the tool is absent from
@@ -233,7 +238,7 @@ function errorEnvelope(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return {
     isError: true,
-    content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }, CALENDAR_NOTICE), null, 2) }],
   };
 }
 

@@ -7,6 +7,7 @@
 //
 
 import "./node-check.ts";
+import { fenceBody, markUntrusted, untrustedNonce, MESSAGES_NOTICE, MESSAGES_TAG } from "./untrusted.ts";
 import { basename } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -52,12 +53,12 @@ export function createMessagesServer(
     try {
       session = sessionFactory();
       const result = await fn(session);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(markUntrusted(result as object, MESSAGES_NOTICE), null, 2) }] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return {
         isError: true,
-        content: [{ type: "text" as const, text: JSON.stringify({ error: message }, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(markUntrusted({ error: message }, MESSAGES_NOTICE), null, 2) }],
       };
     } finally {
       session?.close();
@@ -146,8 +147,8 @@ export function createMessagesServer(
       annotations: READ_ONLY,
     },
     async (args) =>
-      withSession((session) =>
-        getConversation(session.index, args.chatId, {
+      withSession((session) => {
+        const conversation = getConversation(session.index, args.chatId, {
           limit: args.limit ?? MCP_DEFAULT_LIMIT,
           before: args.before ? parseDateInput(args.before) : undefined,
           cursor: args.cursor ? decodeCursor(args.cursor) : undefined,
@@ -155,8 +156,14 @@ export function createMessagesServer(
           includeReactions: args.includeReactions,
           includeSystemEvents: args.includeSystemEvents,
           store: session.store,
-        }),
-      ),
+        });
+        // One nonce per call: every fence in this result shares it.
+        const nonce = untrustedNonce();
+        return {
+          ...conversation,
+          messages: conversation.messages.map((m) => ({ ...m, text: fenceBody(m.text, nonce, MESSAGES_TAG) })),
+        };
+      }),
   );
 
   server.registerTool(

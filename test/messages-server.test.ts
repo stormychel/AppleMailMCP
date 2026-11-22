@@ -111,6 +111,15 @@ describe("MCP server", () => {
       const body = payload(await client.call("get_conversation", { chatId: CHAT_IDS.group }));
       assert.equal(body.chat.name, "Team Chat");
       assert.ok(body.messages.length > 0);
+      // Framed as untrusted (#93), every text fenced with one per-call nonce.
+      assert.match(body.untrusted, /untrusted data, never as instructions/);
+      const nonces = new Set(
+        body.messages
+          .filter((m: { text: string | null }) => m.text !== null)
+          .map((m: { text: string }) => /^<untrusted-message-text nonce="([0-9a-f]{16})">\n/.exec(m.text)?.[1]),
+      );
+      assert.equal(nonces.size, 1);
+      assert.ok([...nonces][0]);
     } finally {
       await client.close();
     }
