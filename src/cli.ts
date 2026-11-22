@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 13/08/2026.
 //
 
+import "./node-check.ts";
 import { readConfig, SWITCHES, switchState } from "./config.ts";
 import { NOT_FOUND_LOCALLY, parseDateInput } from "./format.ts";
 import { mailMessageRef, probeMessage } from "./mail-bridge.ts";

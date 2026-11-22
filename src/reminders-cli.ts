@@ -6,6 +6,7 @@
 //  Created by Michel Storms on 19/09/2026.
 //
 
+import "./node-check.ts";
 import { parseRangeBound } from "./calendar/format.ts";
 import { getReminder, listReminderLists, searchReminders } from "./reminders/reminders.ts";
 import { openRemindersSession } from "./reminders/session.ts";

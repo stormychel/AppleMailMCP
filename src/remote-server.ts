@@ -21,6 +21,7 @@
 //  nothing ships or starts this. It refuses to run unless APPLEMAIL_REMOTE_ENABLE=1.
 //
 
+import "./node-check.ts";
 import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
