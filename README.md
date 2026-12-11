@@ -26,9 +26,15 @@ The servers listen on no network port: they talk to Claude over stdio on this Ma
 
 The target is a full implementation. Stages 1–3 are the wedge, not the ceiling.
 
+## Open source, or the ready-made app
+
+AppleMailMCP is open source under the [MIT license](LICENSE): clone it, deploy it with `scripts/deploy.sh` and use it for free, as described under [Install](#install).
+
+If you'd rather not set up Node, a checkout and Full Disk Access by hand, the **paid app on [Gumroad](https://stormychel.gumroad.com/l/applemailmcp)** is the same servers as one signed, notarised Mac app: it bundles its own Node, walks you through setup, connects Claude for you and updates itself. The purchase also includes **remote help with setup** if anything doesn't work on your Mac. Buying it is also the way to support the project.
+
 ## Install
 
-There is no npm package to install: the repo is private, nothing is compiled, and the servers run as TypeScript straight from a checkout. `scripts/deploy.sh` is the packaging step — it exports a committed revision from git into an immutable release, installs production dependencies, runs the suite, and only then points `~/.local/share/applemail/current` at it (see [Deploying](#deploying)).
+There is no npm package to install: nothing is compiled, and the servers run as TypeScript straight from a checkout. `scripts/deploy.sh` is the packaging step — it exports a committed revision from git into an immutable release, installs production dependencies, runs the suite, and only then points `~/.local/share/applemail/current` at it (see [Deploying](#deploying)).
 
 1. **Check Node.** `node --version` must satisfy `^24.12.0 || >=25.1.0` (see [Requirements](#requirements)); Homebrew's `node` does.
 2. **Clone and deploy.**
@@ -186,7 +192,7 @@ This is where blast radius appears. Nothing here ships until Stages 1–3 are so
 - [x] Test fixtures — a synthetic index + `.emlx` tree, so tests don't depend on real mail
 - [x] Benchmarks: index search vs. the AppleScript equivalent — `scripts/bench.ts` (#27), below
 - [x] Full-text body search (#28, #30) — `body` on `search_mail` and `--body` on the CLI, an on-demand scan of `.emlx` bodies rather than the Spotlight backend #28 first asked for. Spotlight is not reachable: on macOS 26.6, `mdfind 'kMDItemContentType == "com.apple.mail.emlx"'` returns nothing (also with `-onlyin ~/Library/Mail`) and `mdls` on an `.emlx` shows no subject, although the index's `searchable_messages` table says Mail has indexed 13,178 of 13,325 messages — Mail writes to its own private CoreSpotlight index, which `mdfind` cannot query. A whole-store scan is no default either: 30,023 `.emlx` files, 3.6 GB, and `grep -l` over all of them took 140 s. So the index filters pick the candidates, newest first, and only those bodies are read — see "A body search is a scan, and says so" below
-- [x] Packaging + install docs — `scripts/deploy.sh` is the package step (no npm publish: the repo is private and nothing is compiled), and [Install](#install) walks through Full Disk Access, registration and the write switches (#29)
+- [x] Packaging + install docs — `scripts/deploy.sh` is the package step (no npm publish: nothing is compiled), and [Install](#install) walks through Full Disk Access, registration and the write switches (#29)
 
 #### Benchmark: index vs AppleScript `whose`
 

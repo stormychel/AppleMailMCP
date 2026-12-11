@@ -2,9 +2,9 @@ AppleMailMCP: License Agreement
 
 By installing or using AppleMailMCP ("the Software") you agree to these terms.
 
-1. License. Your purchase gives you a personal, non-transferable license to use the Software on up to three Macs that you own or control. Updates published for the Software are included for as long as they are offered.
+1. Open source. The source code of AppleMailMCP is published under the MIT license at https://github.com/stormychel/AppleMailMCP, and that license governs the code. These terms cover what you buy on top of it: this signed and notarised build, its license key, the updates delivered through the app, and remote help with setting it up.
 
-2. Restrictions. You may not resell, rent, sublicense or redistribute the Software or your license key, or share the key with others.
+2. Your license key. Your purchase gives you a personal, non-transferable key for up to three Macs that you own or control. You may not resell, rent or share the key. Updates are included for as long as they are offered, and setup help for as long as the product is sold.
 
 3. Your data. The Software runs on your Mac. It reads your Mail, Calendar, Messages, Reminders and Notes data only to answer requests from the Claude apps you connect it to, and it changes data only through the switches you turn on yourself. What Claude does with the data it receives is governed by your agreement with Anthropic, not by these terms.
 

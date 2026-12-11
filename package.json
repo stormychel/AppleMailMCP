@@ -2,6 +2,7 @@
   "name": "applemailmcp",
   "version": "0.3.0",
   "private": true,
+  "license": "MIT",
   "description": "Read-only CLI and MCP servers over Apple Mail's envelope index, Apple Calendar's local store, Apple Messages' chat.db, Apple Reminders' Core Data stores and Apple Notes' NoteStore.sqlite",
   "type": "module",
   "bin": {
