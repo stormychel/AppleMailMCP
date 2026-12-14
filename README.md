@@ -23,10 +23,10 @@ AppleMailMCP is a set of open-source [MCP](https://modelcontextprotocol.io) serv
 
 ### Why it's different
 
-- **Fast on real mailboxes.** Most Apple Mail MCP servers drive Mail.app through AppleScript, one Apple Event per message and property, which can take minutes and time out on a big inbox. AppleMailMCP reads Mail's own SQLite index directly: a search takes **tens of milliseconds** where the same query through AppleScript took seconds to over a minute, and Mail.app doesn't even need to be running. ([benchmark](#benchmark-index-vs-applescript-whose))
+- **Fast on real mailboxes.** Most Apple Mail MCP servers drive Mail.app through AppleScript, one Apple Event per message and property, which can take minutes and time out on a big inbox. AppleMailMCP reads Mail's own SQLite index directly: a search takes **tens of milliseconds** where the same query through AppleScript took from a third of a second to over a minute, and Mail.app doesn't even need to be running. ([benchmark](#benchmark-index-vs-applescript-whose))
 - **Five apps, one install.** Mail, Calendar, Messages (iMessage and SMS), Reminders and Notes, each as its own server.
-- **Read-only unless you say otherwise.** Databases are opened read-only with SQLite's defensive mode and an authorizer that refuses writes. The few write tools (flag a mail, create an event or reminder, draft a reply) are off until you switch them on, one by one. Messages and Notes have no write path at all.
-- **Nothing leaves your Mac.** The servers talk to your AI client over stdio and listen on no network port. Mail, message and note content is marked as untrusted so the model treats it as data, not instructions ([why that matters](#untrusted-content-what-read-only-does-not-protect)).
+- **Read-only unless you say otherwise.** Databases are opened read-only with SQLite's defensive mode and an authorizer that refuses writes. The write tools, such as flagging or moving a mail, creating an event or reminder, or drafting a reply, are off until you switch them on, one by one. Messages and Notes have no write path at all.
+- **Nothing leaves your Mac.** The servers talk to your AI client over stdio and listen on no network port. Content from your mail, messages, notes, events and reminders is marked as untrusted so the model treats it as data, not instructions ([why that matters](#untrusted-content-what-read-only-does-not-protect)).
 - **Decoders where SQL isn't enough.** Most iMessage bodies live in a binary `attributedBody` blob and Notes bodies are gzipped protobuf; both are decoded, so search actually finds them.
 
 ### Get it
