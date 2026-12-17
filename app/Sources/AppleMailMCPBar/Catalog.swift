@@ -9,7 +9,7 @@ import Foundation
 
 /// The stdio servers a deploy publishes, by the script each one runs.
 enum ServerKind: String, CaseIterable, Identifiable, Sendable {
-    case mail, calendar, messages, reminders, notes
+    case mail, calendar, messages, reminders, notes, beeper
 
     var id: String { rawValue }
 
@@ -20,6 +20,7 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .messages: "Messages"
         case .reminders: "Reminders"
         case .notes: "Notes"
+        case .beeper: "Beeper"
         }
     }
 
@@ -30,6 +31,7 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .messages: "message.fill"
         case .reminders: "checklist"
         case .notes: "note.text"
+        case .beeper: "bubble.left.and.bubble.right.fill"
         }
     }
 
@@ -41,6 +43,7 @@ enum ServerKind: String, CaseIterable, Identifiable, Sendable {
         case .messages: "src/messages-server.ts"
         case .reminders: "src/reminders-server.ts"
         case .notes: "src/notes-server.ts"
+        case .beeper: "src/beeper-server.ts"
         }
     }
 

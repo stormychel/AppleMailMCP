@@ -68,6 +68,7 @@ export const MESSAGES_TAG = "untrusted-message-text";
 export const CALENDAR_TAG = "untrusted-event-notes";
 export const REMINDERS_TAG = "untrusted-reminder-notes";
 export const NOTES_TAG = "untrusted-note-body";
+export const BEEPER_TAG = "untrusted-beeper-text";
 
 export const MESSAGES_NOTICE = sourceNotice(
   "Messages",
@@ -92,4 +93,10 @@ export const NOTES_NOTICE = sourceNotice(
   "note titles, bodies and snippets, folder names, attachment names",
   NOTES_TAG,
   "offsets (bodyOffset, nextOffset, bodyLength)",
+);
+export const BEEPER_NOTICE = sourceNotice(
+  "Beeper",
+  "message text, sender names, chat titles, participant names and attachment names, from every bridged network",
+  BEEPER_TAG,
+  "",
 );
