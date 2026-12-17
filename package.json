@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "license": "MIT",
-  "description": "Read-only CLI and MCP servers over Apple Mail's envelope index, Apple Calendar's local store, Apple Messages' chat.db, Apple Reminders' Core Data stores and Apple Notes' NoteStore.sqlite",
+  "description": "Read-only CLI and MCP servers over Apple Mail's envelope index, Apple Calendar's local store, Apple Messages' chat.db, Apple Reminders' Core Data stores, Apple Notes' NoteStore.sqlite and Beeper Desktop's index.db",
   "type": "module",
   "bin": {
     "applemail": "./src/cli.ts",
@@ -15,7 +15,9 @@
     "applerem": "./src/reminders-cli.ts",
     "applerem-mcp": "./src/reminders-server.ts",
     "applenote": "./src/notes-cli.ts",
-    "applenote-mcp": "./src/notes-server.ts"
+    "applenote-mcp": "./src/notes-server.ts",
+    "applebeeper": "./src/beeper-cli.ts",
+    "applebeeper-mcp": "./src/beeper-server.ts"
   },
   "engines": {
     "node": "^24.12.0 || >=25.1.0"
@@ -32,7 +34,9 @@
     "applerem": "node src/reminders-cli.ts",
     "mcp:reminders": "node src/reminders-server.ts",
     "applenote": "node src/notes-cli.ts",
-    "mcp:notes": "node src/notes-server.ts"
+    "mcp:notes": "node src/notes-server.ts",
+    "applebeeper": "node src/beeper-cli.ts",
+    "mcp:beeper": "node src/beeper-server.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

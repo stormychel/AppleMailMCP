@@ -25,6 +25,7 @@ CALENDAR_SERVER_REL="src/calendar-server.ts"
 MESSAGES_SERVER_REL="src/messages-server.ts"
 REMINDERS_SERVER_REL="src/reminders-server.ts"
 NOTES_SERVER_REL="src/notes-server.ts"
+BEEPER_SERVER_REL="src/beeper-server.ts"
 
 REF="origin/main"
 SKIP_TESTS=0
@@ -126,7 +127,7 @@ case "$ACTION" in
       printf 'BEHIND — run scripts/deploy.sh to publish %s\n' "$remote"
       git -C "$REPO" log --oneline "$live..$REF" 2>/dev/null | sed 's/^/  /' || true
     fi
-    for server in applemail applecalendar applemessages applereminders applenotes; do
+    for server in applemail applecalendar applemessages applereminders applenotes applebeeper; do
       registered="$(SERVER_NAME="$server" node -e 'try{const d=require(require("os").homedir()+"/.claude.json");const s=(d.mcpServers||{})[process.env.SERVER_NAME];process.stdout.write(s?(s.args||[]).join(" "):"(not registered)")}catch(e){process.stdout.write("(unreadable)")}' 2>/dev/null || echo "(unreadable)")"
       printf 'claude runs %-14s %s\n' "$server:" "$registered"
       case "$registered" in
@@ -150,6 +151,7 @@ case "$ACTION" in
     printf 'claude mcp add applemessages -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$MESSAGES_SERVER_REL"
     printf 'claude mcp add applereminders -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$REMINDERS_SERVER_REL"
     printf 'claude mcp add applenotes -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$NOTES_SERVER_REL"
+    printf 'claude mcp add applebeeper -s user -- %s %s/%s\n' "$node_bin" "$CURRENT" "$BEEPER_SERVER_REL"
     printf '\n(remove the old registrations first: claude mcp remove applemail -s user)\n'
     printf '(calendar writes stay off unless APPLECAL_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
     printf '(reminder writes stay off unless APPLEREM_ENABLE_WRITE=1 is in that registration'"'"'s env)\n'
@@ -174,7 +176,7 @@ case "$ACTION" in
     [ -n "$previous" ] || die "$live is the oldest retained release; nothing to roll back to"
     flip "$RELEASES/$previous"
     say "rolled back to $previous"
-    say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'; pkill -f '$MESSAGES_SERVER_REL'; pkill -f '$REMINDERS_SERVER_REL'; pkill -f '$NOTES_SERVER_REL'"
+    say "restart Claude Code, or run: pkill -f '$SERVER_REL'; pkill -f '$CALENDAR_SERVER_REL'; pkill -f '$MESSAGES_SERVER_REL'; pkill -f '$REMINDERS_SERVER_REL'; pkill -f '$NOTES_SERVER_REL'; pkill -f '$BEEPER_SERVER_REL'"
     exit 0
     ;;
 esac
@@ -262,12 +264,12 @@ fi
 
 # A real MCP handshake against each staged server. Tests exercise the modules;
 # this proves the things Claude actually spawns start and answer — and that the
-# tool surface is the one this release claims. The mail, messages, reminders and notes servers must
+# tool surface is the one this release claims. The mail, messages, reminders, notes and beeper servers must
 # still carry no write verb at all; the calendar server must not grow one unless
 # the deploy was told to enable it, which it is not.
 say "smoke-testing the MCP handshakes"
 smoke_log="$ROOT/.smoke-$$.log"
-( cd "$staging" && APPLEMAIL_HEALTH_DIR= SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" MESSAGES_SERVER="$staging/$MESSAGES_SERVER_REL" REMINDERS_SERVER="$staging/$REMINDERS_SERVER_REL" NOTES_SERVER="$staging/$NOTES_SERVER_REL" node --input-type=module -e '
+( cd "$staging" && APPLEMAIL_HEALTH_DIR= SERVER="$staging/$SERVER_REL" CALENDAR_SERVER="$staging/$CALENDAR_SERVER_REL" MESSAGES_SERVER="$staging/$MESSAGES_SERVER_REL" REMINDERS_SERVER="$staging/$REMINDERS_SERVER_REL" NOTES_SERVER="$staging/$NOTES_SERVER_REL" BEEPER_SERVER="$staging/$BEEPER_SERVER_REL" node --input-type=module -e '
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -315,6 +317,12 @@ const checks = [
     script: process.env.NOTES_SERVER,
     expected: ["get_note","list_note_folders","search_notes"],
   },
+  {
+    // Beeper has no write path at all, gated or otherwise.
+    label: "applebeeper",
+    script: process.env.BEEPER_SERVER,
+    expected: ["get_conversation","list_chats","search_messages"],
+  },
 ];
 
 for (const check of checks) {
@@ -360,3 +368,4 @@ printf '  pkill -f %s\n' "$CALENDAR_SERVER_REL"
 printf '  pkill -f %s\n' "$MESSAGES_SERVER_REL"
 printf '  pkill -f %s\n' "$REMINDERS_SERVER_REL"
 printf '  pkill -f %s\n' "$NOTES_SERVER_REL"
+printf '  pkill -f %s\n' "$BEEPER_SERVER_REL"

@@ -20,6 +20,16 @@ const READ_ACTIONS = new Set<number>([
   constants.SQLITE_RECURSIVE,
 ]);
 
+/**
+ * FTS5 reads `PRAGMA data_version` internally on every MATCH, to tell whether
+ * its cached structure is stale (Beeper's message search, #137). That pragma
+ * only reads a counter; any other pragma, and any pragma given a value, stays
+ * denied. A caller still cannot issue one: assertSelect admits SELECT only.
+ */
+function isDataVersionRead(actionCode: number, arg1: string | null, arg2: string | null): boolean {
+  return actionCode === constants.SQLITE_PRAGMA && arg1?.toLowerCase() === "data_version" && arg2 === null;
+}
+
 export const DEFAULT_LIMIT = 50;
 export const MAX_LIMIT = 1000;
 
@@ -129,8 +139,10 @@ function openReadOnlyFile(
   const db = new DatabaseSync(uri, { readOnly: true });
   try {
     db.enableDefensive(true);
-    db.setAuthorizer((actionCode: number) =>
-      READ_ACTIONS.has(actionCode) ? constants.SQLITE_OK : constants.SQLITE_DENY,
+    db.setAuthorizer((actionCode: number, arg1: string | null, arg2: string | null) =>
+      READ_ACTIONS.has(actionCode) || isDataVersionRead(actionCode, arg1, arg2)
+        ? constants.SQLITE_OK
+        : constants.SQLITE_DENY,
     );
   } catch (error) {
     db.close();
